@@ -62,7 +62,7 @@ func isNoRule(h config.RulesHere) bool {
 
 // fitting are those that a policy in version 2 can have.
 func fitting(h config.RulesHere) config.RulesHere {
-	return config.RulesHere{Apps: filter(h.Apps, func(a string) bool { return !strings.HasPrefix(trim(a), "[") }), ExcludeApps: h.ExcludeApps}
+	return config.RulesHere{Apps: filter(h.Apps, covers), ExcludeApps: h.ExcludeApps}
 }
 
 func fitsHiss(h config.RulesHere) bool {
@@ -101,14 +101,17 @@ func withoutHere(p config.Policy) config.Policy { _, rest := partedPolicy(p); re
 // has here. In a MITM tab the first line that fits counts, and of the rules for
 // sites the last one that does, so this device's win. A line that they have by
 // now is everyone's. In version 2 the rules count together, so of this device's
-// lines only its apps are added there.
+// lines only the apps that it covers are added there.
 func addingHere(p, was config.Policy) config.Policy {
 	if was.RulesHere == nil {
 		return p
 	}
 	h, old := partedPolicy(was)
 	if config.IsHiss(p.Domains) {
+		on := setOf(h.Apps)
 		h = fitting(h)
+		// Without their mark they would go to all devices.
+		was.Apps = filter(was.Apps, func(a string) bool { return !on[a] || covers(a) })
 	}
 	var n config.RulesHere
 	n.Domains, p.Domains = added(h.Domains, p.Domains, old.Domains, was.Domains, false, rulesOf, linesOf)
@@ -236,11 +239,11 @@ func siteTag(line string) string {
 }
 
 // coversApps: it has apps that it covers, not only names for some.
-func coversApps(p config.Policy) bool {
-	return slices.ContainsFunc(p.Apps, func(a string) bool {
-		r := ruleOptions(trim(a))["route"]
-		return r != "false" && r != "0"
-	})
+func coversApps(p config.Policy) bool { return slices.ContainsFunc(p.Apps, covers) }
+
+func covers(app string) bool {
+	r := ruleOptions(trim(app))["route"]
+	return r != "false" && r != "0"
 }
 
 func hasPlainSites(p config.Policy) bool {

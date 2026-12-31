@@ -90,3 +90,80 @@ func TestRulesHereGoApart(t *testing.T) {
 		t.Errorf("%+v %v", again.Config.Policies, again.Notices)
 	}
 }
+
+// A change of the exit alone joins with a change of the rules to version 2.
+func TestExitJoinsNewVersion(t *testing.T) {
+	doc := func(exit string, lines []string) *Doc {
+		return &Doc{Format: 9, Exits: []Fields{}, Policies: []Fields{{"uid": "p", "name": "P", "enabled": true, "exit": exit, "domains": list(lines)}}}
+	}
+	v1, v2 := []string{"a.example"}, hissText("a.example")
+	for range 2 {
+		got := Merge{Base: doc(directID, v1), Mine: doc(blockID, v1), Theirs: doc(directID, v2), NewID: func() string { return "new" }}.Do()
+		if p := got.Doc.Policies; len(p) != 1 || p[0].text("exit") != blockID || !config.IsHiss(p[0].texts("domains")) || len(got.Notices) != 0 {
+			t.Fatalf("%v %v", p, got.Notices)
+		}
+	}
+}
+
+// Apps that are only on this device stay so when the rules become version 2.
+func TestAppsHereWithNewVersion(t *testing.T) {
+	c := settings()
+	c.Policies = []config.Policy{{ID: 1, UID: "p", Name: "P", Enabled: true, Exit: directID, Apps: []string{"Notes"}, Domains: []string{"a.example"}}}
+	r := roundOf(t, c, State{}, nil)
+	c = clone(r.Config)
+	here := []string{"[tag=x]:Safari", "[route=false;tag=y]:Chrome", "Mail"}
+	c.Policies[0].Apps = append([]string{"Notes"}, here...)
+	c.Policies[0].RulesHere = &config.RulesHere{Apps: here}
+	cloud := r.Doc.clone()
+	cloud.Policies[0]["domains"] = list(hissText("a.example"))
+	r = roundOf(t, c, r.Done, cloud)
+	p := r.Config.Policies[0]
+	if !slices.Equal(p.Apps, []string{"Notes", "[tag=x]:Safari", "Mail"}) || !slices.Equal(p.RulesHere.Apps, []string{"[tag=x]:Safari", "Mail"}) {
+		t.Errorf("%v %v", p.Apps, p.RulesHere)
+	}
+	r = roundOf(t, r.Config, r.Done, r.Doc)
+	if a := r.Doc.Policies[0].texts("apps"); !slices.Equal(a, []string{"Notes"}) {
+		t.Errorf("the others get %v", a)
+	}
+}
+
+// A policy in version 1 keeps a list that another device changed to version 2.
+func TestListsInTwoVersions(t *testing.T) {
+	doc := func(policy, rules []string, more Fields) *Doc {
+		d := &Doc{Policies: []Fields{{"uid": "p", "name": "P", "enabled": true, "domains": list(policy), "lists": list([]string{"L"})}}, Lists: []Fields{{"name": "L", "domains": list(rules)}}}
+		for k, v := range more {
+			d.Policies[0][k] = v
+		}
+		return d
+	}
+	v1 := []string{"a.example"}
+	base := doc(v1, v1, nil)
+	a, b := doc(hissText("a.example"), hissText("b.example"), nil), doc(v1, v1, Fields{"cidrs": list([]string{"203.0.113.0/24"})})
+	for _, q := range [][2]*Doc{{a, b}, {b, a}} {
+		got := Merge{Base: base, Mine: q[0], Theirs: q[1], NewID: func() string { return "new" }}.Do()
+		lists := byKey(got.Doc.Lists, "name")
+		if len(lists) != 2 || len(got.Doc.Policies) != 2 {
+			t.Fatalf("%v %v", got.Doc.Lists, got.Doc.Policies)
+		}
+		for _, p := range got.Doc.Policies {
+			if used := p.texts("lists"); len(used) != 1 || config.IsHiss(p.texts("domains")) != config.IsHiss(lists[used[0]].texts("domains")) {
+				t.Errorf("%v uses %v", p, lists)
+			}
+		}
+	}
+
+	// The same for a policy that the other devices do not know.
+	c := settings()
+	c.RuleLists = []config.RuleList{{Name: "L", Domains: v1}}
+	c.Policies = []config.Policy{{ID: 1, UID: "p", Name: "P", OnlyHere: true, Exit: directID, Domains: v1, Lists: []string{"L"}}}
+	r := roundOf(t, c, State{}, nil)
+	cloud := r.Doc.clone()
+	cloud.Lists[0]["domains"] = list(hissText("b.example"))
+	r = roundOf(t, r.Config, r.Done, cloud)
+	if l := r.Config.RuleLists; len(l) != 2 || !l[1].OnlyHere || !slices.Equal(l[1].Domains, v1) || r.Config.Policies[0].Lists[0] != l[1].Name || len(r.Notices) != 1 {
+		t.Errorf("%+v %v", l, r.Notices)
+	}
+	if r = roundOf(t, r.Config, r.Done, r.Doc); len(r.Config.RuleLists) != 2 || len(r.Doc.Lists) != 1 || len(r.Notices) != 0 {
+		t.Errorf("%+v %v", r.Config.RuleLists, r.Notices)
+	}
+}

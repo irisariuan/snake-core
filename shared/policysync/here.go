@@ -838,6 +838,7 @@ func (h *here) joined(round *config.Config, moved map[kind]map[string]string, ne
 	}
 	h.setApart(c, newID)
 	h.place(kept, c)
+	h.keepLists(c, now)
 
 	h.joinProfiles(c, keptIDs)
 	if h.profiles[w.DefaultProfile] {
@@ -1144,6 +1145,46 @@ func (h *here) setApart(c *config.Config, newID func() string) {
 		next++
 		h.notices = append(h.notices, Notice{Kind: RulesApart, Name: p.Name, Copy: q.Name})
 		c.Policies = slices.Insert(c.Policies, i+1, q)
+	}
+}
+
+// keepLists: a policy that is only here and in version 1 goes on with a rule list
+// as it was, when another device changed that to version 2.
+func (h *here) keepLists(c *config.Config, now func(k kind, name string) string) {
+	kept := map[string]string{}
+	taken := set{}
+	for _, l := range c.RuleLists {
+		taken[l.Name] = true
+	}
+	old := func(name string) string {
+		if i := ruleList(c.RuleLists, name); i < 0 || !config.IsHiss(c.RuleLists[i].Domains) {
+			return name
+		}
+		i := slices.IndexFunc(h.whole.RuleLists, func(l config.RuleList) bool {
+			return l.From == nil && now(lists, l.Name) == name && !config.IsHiss(l.Domains)
+		})
+		if i < 0 {
+			return name
+		}
+		l := h.whole.RuleLists[i]
+		l.Name, l.OnlyHere = freeName(name+" (only here)", taken, func(s string) string { return s }), true
+		c.RuleLists = append(c.RuleLists, l)
+		h.items[item(lists, l.Name)] = true
+		h.notices = append(h.notices, Notice{Kind: ListKept, Name: name, Copy: l.Name})
+		return l.Name
+	}
+	for i := range c.Policies {
+		p := &c.Policies[i]
+		if !h.policies[p.ID] || config.IsHiss(p.Domains) {
+			continue
+		}
+		p.Lists = slices.Clone(p.Lists)
+		for k, n := range p.Lists {
+			if _, ok := kept[n]; !ok {
+				kept[n] = old(n)
+			}
+			p.Lists[k] = kept[n]
+		}
 	}
 }
 

@@ -394,9 +394,9 @@ func tidyHiss(c *config.Config) {
 			continue
 		}
 		p.ASNs, p.CIDRs, p.MITM, p.MITMLists, p.MITMAuto, p.Content, p.MITMHeld, p.MITMAgreed = nil, nil, nil, nil, false, nil, false, nil
-		p.Apps = filter(p.Apps, func(a string) bool { return !strings.HasPrefix(a, "[") })
+		p.Apps = filter(p.Apps, covers)
 		if h := p.RulesHere; h != nil {
-			p.RulesHere = &config.RulesHere{Apps: filter(h.Apps, func(a string) bool { return !strings.HasPrefix(a, "[") }), ExcludeApps: h.ExcludeApps}
+			p.RulesHere = &config.RulesHere{Apps: filter(h.Apps, covers), ExcludeApps: h.ExcludeApps}
 		}
 	}
 }
@@ -667,6 +667,14 @@ func (w *world) do(d *device, c *config.Config) string {
 	case 27, 28:
 		n := w.of(listNames...)
 		lines := append(w.lines(2, ruleLines[:5]), "l.example")
+		if w.is(25) {
+			lines = append([]string{"@rules 2"}, append(w.some("b.example -> drop", "!c.example"), "l.example")...)
+			for k := range c.Policies {
+				if p := &c.Policies[k]; !config.IsHiss(p.Domains) && p.From == nil {
+					p.Lists = filter(p.Lists, func(l string) bool { return l != n })
+				}
+			}
+		}
 		if i := ruleList(c.RuleLists, n); i < 0 {
 			c.RuleLists = append(c.RuleLists, config.RuleList{Name: n, Domains: lines})
 		} else if w.is(70) {

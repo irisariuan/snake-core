@@ -265,6 +265,9 @@ func (r dice) thing(d *Doc, k kind) Fields {
 		}
 		return f
 	case lists:
+		if r.is(25) {
+			return Fields{"name": r.of(listNames...), "domains": list(append([]string{"@rules 2"}, r.some(hissLines...)...))}
+		}
 		return Fields{"name": r.of(listNames...), "domains": list(append(r.some(siteLines...), "x.example"))}
 	case mitmLists:
 		f := Fields{"name": r.of(listNames...), "lines": list(append(r.some(siteLines...), "x.example"))}
