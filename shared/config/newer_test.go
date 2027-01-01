@@ -4,14 +4,13 @@ import (
 	"strings"
 	"testing"
 
-	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/interception"
 	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
-// What version 2.1 can say and Snake does not do is refused, and keeps no settings from
-// being used that have it already.
-func TestNotYet(t *testing.T) {
+// All that version 2.1 can say is taken, and a mistake keeps no settings from being used
+// that have it already.
+func TestNewer(t *testing.T) {
 	for _, x := range []struct {
 		tab  bool
 		text string
@@ -26,8 +25,8 @@ func TestNotYet(t *testing.T) {
 		{false, "a.example -> redirect(x.example)\non time(22:00) -> turn_on(\"X\")", ""},
 		{true, "a.example -> record", "@place mitm"},
 		{true, "a.example", "@place mitm"},
-		{true, "@place mitm\nexample.com -> run(\"Kids\", in: request) then set($v, 1)\nvar v = 0", "run"},
-		{false, "@place mitm {\n  example.com -> run(\"Kids\", in: request) then set($v, 1)\n}\nvar v = 0", "run"},
+		{true, "@place mitm\nexample.com -> run(\"Kids\", in: request) then set($v, 1)\nvar v = 0", ""},
+		{false, "@place mitm {\n  example.com -> run(\"Kids\", in: request) then set($v, 1)\n}\nvar v = 0", ""},
 		{true, "@place mitm\nexample.com -> run(\"Kids\", in: request), record", ""},
 		{true, "@place mitm\nexample.com -> drop", ""},
 	} {
@@ -58,7 +57,7 @@ func TestNotYet(t *testing.T) {
 			t.Errorf("%s: saved already: %v", x.text, err)
 		}
 	}
-	if err := NotYet("@rules 2\na.example", &hiss.Set{}, hiss.Connections); err != nil {
+	if err := Elsewhere("@rules 2\na.example"); err != nil {
 		t.Error(err)
 	}
 }

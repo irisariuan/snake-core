@@ -331,7 +331,7 @@ func (h *Host) message(name, function string, m Message) (Change, error) {
 			}
 		}
 		m.Body = nil // it stays
-		return Change{Message: m}, nil
+		return Change{Message: m, Failed: err != nil}, nil
 	}
 	if err != nil {
 		c = Change{}
@@ -359,7 +359,7 @@ func (h *Host) WebSocket(name string, m SocketMessage) (SocketChange, error) {
 				h.would(name, what)
 			}
 		}
-		return SocketChange{}, nil
+		return SocketChange{Failed: err != nil}, nil
 	}
 	if err != nil {
 		c = SocketChange{}

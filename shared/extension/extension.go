@@ -232,6 +232,8 @@ type Change struct {
 	Data string
 	// Starts are the triggers it started for the device.
 	Starts []Start
+	// Failed: one that only watches gave no answer. Of others the error says so.
+	Failed bool
 }
 
 // SocketMessage is a message of a WebSocket, as the script gets it.
@@ -255,6 +257,8 @@ type SocketChange struct {
 	Protobuf bool
 	// Starts are the triggers it started for the device.
 	Starts []Start
+	// Failed: one that only watches gave no answer. Of others the error says so.
+	Failed bool
 }
 
 // Info is what a look at the code of an extension tells.

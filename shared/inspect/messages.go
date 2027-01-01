@@ -316,6 +316,9 @@ func (s *side) ask(kind byte, p []byte, cut, gone bool) (out []byte, drop bool) 
 		if gone && !watches {
 			continue // allowed to change something since: from the next one on
 		}
+		if r.Waits() {
+			continue // what it stands behind did not succeed
+		}
 		err := s.x.unready(r)
 		if err == nil {
 			if err = full; err != nil && watches {
@@ -336,6 +339,9 @@ func (s *side) ask(kind byte, p []byte, cut, gone bool) (out []byte, drop bool) 
 			}
 			c, err = s.x.o.Extensions.WebSocket(r.Run.Name, m)
 			s.x.o.started(r, c.Starts)
+		}
+		if err == nil && !c.Block {
+			s.x.succeeded(r, c.Failed)
 		}
 		switch {
 		case gone:

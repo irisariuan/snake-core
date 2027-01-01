@@ -153,11 +153,11 @@ func TabMistake(lines []string) error {
 	}
 	if d, errs := interception.Compile(hissText(lines), nil); len(errs) == 0 {
 		if len(d.Set().Rules) == 0 {
-			if err := elsewhere(hissText(lines)); err != nil {
+			if err := Elsewhere(hissText(lines)); err != nil {
 				return err
 			}
 		}
-		return CheckHissApps(d.Set()) // what else NotYet tells of stops no other rule
+		return CheckHissApps(d.Set())
 	}
 	_, err := tabLines(lines)
 	return err
@@ -166,17 +166,10 @@ func TabMistake(lines []string) error {
 // checkHissText checks rules in Hiss by themselves.
 func checkHissText(text string) error {
 	d, errs := ruleset.CompileHiss(text, nil)
-	if len(errs) == 0 {
-		if err := NotYet(text, d.Set(), hiss.Connections); err != nil {
-			errs = []error{err}
-		}
-	}
 	if len(errs) == 0 && opensIn(text) {
 		tab, bad := interception.Compile(text, nil)
 		if errs = bad; len(errs) == 0 {
-			if err := notDone(tab.Set()); err != nil {
-				errs = []error{err}
-			} else if err := CheckHissApps(tab.Set()); err != nil {
+			if err := CheckHissApps(tab.Set()); err != nil {
 				return err
 			}
 		}
