@@ -1,6 +1,7 @@
 package decide
 
 import (
+	"errors"
 	"net/netip"
 	"slices"
 	"strings"
@@ -246,5 +247,43 @@ func TestClockExits(t *testing.T) {
 	day := time.Date(2026, 3, 5, 0, 0, 0, 0, time.UTC)
 	if got, prof := New(c, nil).Clock(NewSessions(), day, day.Add(12*time.Hour), "", false); prof != 1 || !slices.Equal(got, []Turn{{2, true}, {3, true}}) {
 		t.Error(got, prof)
+	}
+}
+
+// Rules of a policy and its list that say different things for one connection are refused
+// when a person saves them. A list that came to it by itself blocks what both are for.
+func TestClashes(t *testing.T) {
+	with := func(policy, list string) *config.Config {
+		c := config.Default()
+		c.RuleLists = []config.RuleList{{Name: "l", Domains: strings.Split(list, "\n")}}
+		c.Policies = []config.Policy{{ID: 1, Name: "p", Enabled: true, Action: config.ActionDirect, Domains: strings.Split(policy, "\n"), Lists: []string{"l"}}}
+		return c
+	}
+	was := with("@rules 2.1\na.example -> redirect(x.example)", "@rules 2.1\nb.example -> redirect(y.example)")
+	now := with(strings.Join(was.Policies[0].Domains, "\n"), "@rules 2.1\na.example -> redirect(y.example)")
+	err := RefuseClashes(now, was)
+	if err == nil || !strings.Contains(err.Error(), `"a.example -> redirect(x.example)" and "a.example -> redirect(y.example)"`) {
+		t.Error(err)
+	}
+	if err := errors.Join(RefuseClashes(was, config.Default()), RefuseClashes(now, now), now.Validate()); err != nil {
+		t.Error(err)
+	}
+	for _, x := range [][2]string{
+		{"@rules 2.1\na.example -> redirect(x.example) prioritize(1)", "@rules 2.1\na.example -> redirect(y.example)"},
+		{"@rules 2.1\na.example -> drop", "@rules 2.1\na.example -> redirect(y.example)"},
+		{"@rules 2\na.example -> redirect(x.example)", "@rules 2\na.example -> redirect(y.example)"},
+	} {
+		if err := RefuseClashes(with(x[0], x[1]), was); err != nil {
+			t.Error(x, err)
+		}
+	}
+	for _, lookup := range []bool{false, true} {
+		v := New(now, nil).Decide(Flow{Names: []string{"a.example"}, Network: "tcp", Port: 443, Lookup: lookup})
+		if v.Against != "a.example -> redirect(y.example)" || v.Rule != "a.example -> redirect(x.example)" || v.Action != config.ActionBlock && !v.Blocked {
+			t.Errorf("%v: %+v", lookup, v)
+		}
+	}
+	if v := New(was, nil).Decide(Flow{Names: []string{"a.example"}, Network: "tcp", Port: 443}); v.Against != "" || v.Redirect != "x.example" {
+		t.Errorf("%+v", v)
 	}
 }

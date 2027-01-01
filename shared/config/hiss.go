@@ -227,7 +227,7 @@ func (c *Config) checkHiss(p Policy, had hadText) error {
 	_, errs := ruleset.CompileHissAll(texts, nil)
 	if err = errors.Join(errs...); !inRules(err) {
 		return err
-	} else if had(hadAll, c.hissRules(p)) {
+	} else if had(hadAll, c.HissRules(p)) {
 		return nil
 	}
 	for _, n := range p.Lists {

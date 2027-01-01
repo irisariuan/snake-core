@@ -53,6 +53,7 @@ func controlled(h http.Handler) http.Handler {
 		"POST /v1/rules/format",
 		"POST /v1/colours",
 		"POST /v1/rules/convert",
+		"POST /v1/rules/upgrade",
 		"POST /v1/mitm/needs",
 		"POST /v1/lists/read",
 		"POST /v1/lists/text",

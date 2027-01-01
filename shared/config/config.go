@@ -1106,15 +1106,15 @@ func (c *Config) ValidateAfter(was *Config) error {
 	for _, p := range was.Policies {
 		had[place{hadTab, hissText(p.MITM)}] = true
 		p = was.Effective(p)
-		had[place{hadRules, hissText(p.Domains)}], had[place{hadAll, was.hissRules(p)}] = true, true
+		had[place{hadRules, hissText(p.Domains)}], had[place{hadAll, was.HissRules(p)}] = true, true
 	}
 	return c.validateFor(func(kind, text string) bool { return had[place{kind, text}] })
 }
 
 func hissText(lines []string) string { return strings.Join(lines, "\n") }
 
-// hissRules are a policy's rules with its lists.
-func (c *Config) hissRules(p Policy) string {
+// HissRules are a policy's rules with its lists.
+func (c *Config) HissRules(p Policy) string {
 	out := hissText(p.Domains)
 	for _, n := range p.Lists {
 		l, _ := c.List(n)

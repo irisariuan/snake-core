@@ -166,3 +166,23 @@ func TestHissExtensionNames(t *testing.T) {
 		t.Errorf("%+v", c)
 	}
 }
+
+func TestUpgrade(t *testing.T) {
+	got, err := Upgrade("@rules 2\na.example -> redirect(x.example)\n** -> redirect(y.example)", "")
+	if err != nil || got.Lost != 0 || got.Notes == nil || !strings.HasPrefix(got.Text, "@rules 2.1\n") || Check(got.Text, Options{Cursor: -1}).Errors != 0 {
+		t.Errorf("%+v %v", got, err)
+	}
+	for _, x := range [][2]string{{"@rules 2.1\na.example", ""}, {"a.example", ""}, {"@rules 2\na.example", "@rules 2.1\na.example -> record"}} {
+		if _, err := Upgrade(x[0], x[1]); err == nil {
+			t.Errorf("taken: %q", x)
+		}
+	}
+}
+
+// What is right and can be read wrong is a warning.
+func TestHissNotes(t *testing.T) {
+	r := Check("@rules 2.1\na.example -> redirect(x.example)\na.example or b.example -> drop", Options{Mode: ModeSites, Cursor: -1})
+	if r.Errors != 0 || r.Warnings == 0 {
+		t.Errorf("%+v", r)
+	}
+}

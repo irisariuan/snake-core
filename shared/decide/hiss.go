@@ -1,8 +1,10 @@
 package decide
 
 import (
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
@@ -30,6 +32,43 @@ func compileHiss(c *config.Config, p config.Policy, asn ASNPrefixes) (d *ruleset
 	}
 	d, _ = ruleset.CompileHiss("** or 0.0.0.0/0 or ::/0 -> drop", nil)
 	return d, err.Error()
+}
+
+// RefuseClashes says which rules of a policy and of its lists, or of two lists, can be
+// for the same connection and say different things, where nothing tells which one counts
+// (version 2.1). It is for settings that a person saves over was. All else is taken: a
+// list can change by itself, and then what both rules are for is blocked
+// (Verdict.Against) instead of keeping the settings from being used.
+func RefuseClashes(c, was *config.Config) error {
+	had := map[string]bool{}
+	for _, p := range was.Policies {
+		had[was.HissRules(was.Effective(p))] = true
+	}
+	for _, p := range c.Policies {
+		p = c.Effective(p)
+		if !config.IsHiss(p.Domains) || len(p.Lists) == 0 || had[c.HissRules(p)] {
+			continue
+		}
+		texts, err := c.HissTexts(p)
+		if err != nil || len(texts) == 1 {
+			continue // Validate tells
+		}
+		d, errs := ruleset.CompileHissWith(texts, nil, ask.Names(c.Extensions))
+		if len(errs) > 0 {
+			continue
+		}
+		rule := func(r *hiss.Rule) string {
+			return strings.Join(strings.Fields(texts[r.Part][r.Pos:min(r.End, len(texts[r.Part]))]), " ")
+		}
+		list, much := d.Set().Clashes()
+		if len(list) > 0 {
+			return fmt.Errorf("policy %q and its rule lists: %q and %q can be for the same connection and say different things. Give one of them prioritize(...), or take one of them out", p.Name, rule(list[0].One), rule(list[0].Other))
+		}
+		if much != nil {
+			return fmt.Errorf("policy %q and its rule lists: %q is for too much to compare it with the other rules. Write it shorter, or use fewer rule lists", p.Name, rule(much))
+		}
+	}
+	return nil
 }
 
 // about says whether the policy has something to do with who opens a flow, and

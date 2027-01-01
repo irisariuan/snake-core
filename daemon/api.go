@@ -228,6 +228,14 @@ func handler(d api) http.Handler {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		// With ?synced=1 the app's sync puts together what was saved on several
+		// devices: nobody is there to correct it.
+		if r.URL.Query().Get("synced") == "" {
+			if err := decide.RefuseClashes(cfg, d.Config()); err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
 		made, ca := "", revised(d)
 		if control.FromController(r) && setsMITM(d.Config(), cfg) {
 			fail(w, http.StatusForbidden, onlyHere)
@@ -407,6 +415,21 @@ func handler(d api) http.Handler {
 			return
 		}
 		got, err := rules.Convert(q)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, got)
+	})
+	// Rules of version 2 in version 2.1, for the person to look at: {"text": those of a
+	// policy, "tab": those of its MITM tab} as one text. Nothing is saved.
+	mux.HandleFunc("POST /v1/rules/upgrade", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Text, Tab string }
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, configMax)).Decode(&q); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		got, err := rules.Upgrade(q.Text, q.Tab)
 		if err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return

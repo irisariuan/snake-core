@@ -185,6 +185,9 @@ func checkHiss(text string, o Options) Result {
 			}
 		})
 	}
+	for _, n := range set.Notes(text) {
+		tell(min(n.Pos, len(text)), min(n.End, len(text)), n.Text, true)
+	}
 	if o.Cursor >= 0 {
 		res.Completion = hiss.Complete(text, bytesAt(text, o.Cursor), place,
 			hiss.Known{Sites: o.Recent.Names, Extensions: o.Extensions, Declares: o.Names, Networks: o.Networks, Policies: slices.Sorted(maps.Keys(o.Policies)), Devices: o.Devices})
@@ -236,6 +239,35 @@ type ConvertedNote struct {
 	Rule string `json:"rule"` // as it was
 	Text string `json:"text"`
 	Lost bool   `json:"lost,omitempty"`
+}
+
+// Upgraded are the rules of a policy and its MITM tab, both in version 2, as one text in
+// version 2.1.
+type Upgraded struct {
+	Text  string          `json:"text"`
+	Notes []ConvertedNote `json:"notes"`
+	// Lost is how many rules do not mean the same any more. Never to be used without the
+	// person's yes.
+	Lost int `json:"lost"`
+}
+
+// Upgrade writes rules in version 2 in version 2.1 with the same meaning.
+func Upgrade(policy, tab string) (Upgraded, error) {
+	for _, text := range []string{policy, tab} {
+		first, _, _ := strings.Cut(strings.TrimSpace(strings.TrimPrefix(text, "\ufeff")), "\n")
+		if first != "" && !slices.Equal(strings.Fields(first), []string{"@rules", "2"}) {
+			return Upgraded{}, errors.New("these rules are not in version 2")
+		}
+	}
+	r := hiss.Upgrade(policy, tab)
+	out := Upgraded{Text: r.Text, Notes: make([]ConvertedNote, 0, len(r.Notes))}
+	for _, n := range r.Notes {
+		if n.Lost {
+			out.Lost++
+		}
+		out.Notes = append(out.Notes, ConvertedNote{Rule: n.Rule, Text: n.Text, Lost: n.Lost})
+	}
+	return out, nil
 }
 
 // ToConvert is what Convert writes in version 2.
