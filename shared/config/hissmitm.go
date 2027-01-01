@@ -127,6 +127,9 @@ func (c *Config) interceptHiss(p Policy) (x Intercept, ok bool) {
 	x.Content = p.Content
 	if p.MITMHeld {
 		a := p.MITMAgreed
+		if a == nil {
+			return x, false
+		}
 		agreed := a.redirects()
 		if slices.ContainsFunc(c.Redirects(p), func(r string) bool { return !agreed[r] }) {
 			return x, false

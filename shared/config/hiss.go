@@ -198,7 +198,7 @@ func noTurns(text, why string) error {
 var errInHiss = errors.New("in version 2 addresses and networks stand among the rules, as 10.0.0.0/8 or AS13335: move them there")
 
 // checkHiss checks a policy in Hiss with its lists.
-func (c *Config) checkHiss(p Policy) error {
+func (c *Config) checkHiss(p Policy, had hadText) error {
 	switch {
 	case len(p.ASNs)+len(p.CIDRs) > 0:
 		return errInHiss
@@ -210,7 +210,9 @@ func (c *Config) checkHiss(p Policy) error {
 			return fmt.Errorf("%q only names an app (route=false): in version 2 the rules do that, as app(\"curl\") and example.com", a)
 		}
 	}
-	if err := checkHissText(strings.Join(p.Domains, "\n")); err != nil {
+	if err := checkHissText(hissText(p.Domains)); inRules(err) && had(hadRules, hissText(p.Domains)) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 	if p.From != nil {
@@ -223,7 +225,17 @@ func (c *Config) checkHiss(p Policy) error {
 		return err
 	}
 	_, errs := ruleset.CompileHissAll(texts, nil)
-	return errors.Join(errs...)
+	if err = errors.Join(errs...); !inRules(err) {
+		return err
+	} else if had(hadAll, c.hissRules(p)) {
+		return nil
+	}
+	for _, n := range p.Lists {
+		if l, _ := c.List(n); IsHiss(l.Domains) && inRules(checkHissText(hissText(l.Domains))) {
+			return nil // validate has judged the list by itself
+		}
+	}
+	return err
 }
 
 // hissApps tells of each app(...), device(...) and group(...) in rules what it
