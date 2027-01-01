@@ -33,7 +33,7 @@ func (e *Engine) namesFor(app config.App, n *names, network string, dst netip.Ad
 	plan := func(chain []string) route {
 		f := decide.Flow{App: app, Names: chain, Dst: addr, Network: network, Port: dst.Port()}
 		if time.Since(began) <= ask.Time { // else as if the extensions failed
-			f.Extensions = e.answers(f, func(f decide.Flow) { e.planNow(f, false) })
+			f.Extensions = e.looks(f, func(f decide.Flow) { e.planNow(f, false) })
 		}
 		e.mu.RLock()
 		defer e.mu.RUnlock()

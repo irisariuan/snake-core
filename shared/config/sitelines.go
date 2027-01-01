@@ -181,6 +181,8 @@ type Intercept struct {
 	Hiss  string
 	Rules *hiss.Set
 	Auto  bool
+	// Extensions are those whose names its rules can use.
+	Extensions []Extension
 }
 
 // Intercepts is that of the policies that have some in use here, by the

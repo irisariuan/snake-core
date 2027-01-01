@@ -7,6 +7,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/decide"
 	"github.com/irisariuan/snake-core/shared/extension"
 	"github.com/irisariuan/snake-core/shared/extension/ask"
+	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
@@ -14,9 +15,16 @@ import (
 // It takes no longer than the extension's limits.
 type AskExtension = ask.Extension
 
+// AskNow asks extensions and their functions each time (Answers).
+type AskNow = ask.Now
+
 // SetExtensions says who asks the extensions of the policies' rules; nil: they
 // all count as failed.
 func (e *Engine) SetExtensions(ask AskExtension) { e.said.Set(ask) }
+
+// SetFunctions says who asks the functions that extensions declare for the rules
+// (extension.Host.Call); nil: none has an answer.
+func (e *Engine) SetFunctions(ask ask.Function) { e.said.SetFunctions(ask) }
 
 // ForgetExtensions has the extensions asked anew: the code of one changed, or
 // whether it may run here.
@@ -29,6 +37,16 @@ func (e *Engine) ForgetExtensions() { e.said.Forget() }
 // What an extension asks a site for itself is told to none: it would ask again
 // for each. They count as failed then.
 func (e *Engine) answers(f decide.Flow, look func(f decide.Flow)) *ruleset.Said {
+	return e.ask(f, look, func(name string, all []extension.Start) { e.Started(f, name, all) })
+}
+
+// looks is answers for an f that nobody opens now, as one to another site at the
+// same address: no trigger starts.
+func (e *Engine) looks(f decide.Flow, look func(f decide.Flow)) *ruleset.Said {
+	return e.ask(f, look, nil)
+}
+
+func (e *Engine) ask(f decide.Flow, look func(f decide.Flow), started func(string, []extension.Start)) *ruleset.Said {
 	if isErrand(f.App) {
 		return nil
 	}
@@ -38,17 +56,36 @@ func (e *Engine) answers(f decide.Flow, look func(f decide.Flow)) *ruleset.Said 
 	if !uses {
 		return nil
 	}
-	return askAll(f, place, look, e.said.Says)
+	return askAll(f, place, look, &e.said, started)
+}
+
+// Started tells the rules that an extension started triggers while it looked at the
+// traffic of f. It is called without e.mu.
+func (e *Engine) Started(f decide.Flow, name string, all []extension.Start) {
+	e.mu.RLock()
+	dec := e.dec
+	f.At, f.Unplaced, f.Sessions = e.at, e.looking, e.sessions
+	e.mu.RUnlock()
+	dec.Started(f, name, all)
+}
+
+// Told is what a function of an extension answers about a connection whose content
+// Snake reads (config.MITM). It is called without e.mu.
+func (e *Engine) Told(f decide.Flow, q *hiss.Call) ruleset.Told {
+	if isErrand(f.App) {
+		return ruleset.Told{Failed: true}
+	}
+	return e.said.Told(q, e.ConnectionOf(f))
 }
 
 // Answers asks the extensions that dec needs to know about to decide f, which
 // is only a look (nothing is kept).
-func Answers(dec *decide.Engine, f decide.Flow, ask AskExtension) *ruleset.Said {
-	if !dec.UsesExtensions() || ask == nil {
+func Answers(dec *decide.Engine, f decide.Flow, who AskNow) *ruleset.Said {
+	if !dec.UsesExtensions() || who.Extension == nil {
 		return nil
 	}
 	return askAll(f, dec.Place(f.At), func(f decide.Flow) { f.Opening = false; dec.Decide(f) },
-		ask.Says)
+		who, nil)
 }
 
 // ConnectionOf is f as an extension gets to know it now.
@@ -61,12 +98,12 @@ func (e *Engine) ConnectionOf(f decide.Flow) extension.Connection {
 // ConnectionOf is f as an extension gets to know it where no routing is.
 func ConnectionOf(f decide.Flow) extension.Connection { return connectionOf(f, "") }
 
-func askAll(f decide.Flow, place string, look func(f decide.Flow), about func(string, extension.Connection) ruleset.Says) *ruleset.Said {
+func askAll(f decide.Flow, place string, look func(f decide.Flow), who ask.Asker, started func(string, []extension.Start)) *ruleset.Said {
 	return ask.All(func(said *ruleset.Said) {
 		f := f
 		f.Extensions = said
 		look(f)
-	}, func() extension.Connection { return connectionOf(f, place) }, about)
+	}, func() extension.Connection { return connectionOf(f, place) }, who, started)
 }
 
 // connectionOf is f as an extension gets to know it. A lookup is asked about

@@ -44,7 +44,7 @@ func (w *elsewhere) flow(ctx context.Context) (f decide.Flow, own route) {
 		f.Names = e.namedBy(f.App, w.said)
 	}
 	e.awaitHome(ctx)
-	f.Extensions = e.answers(f, func(f decide.Flow) { e.planNow(f, false) })
+	f.Extensions = e.looks(f, func(f decide.Flow) { e.planNow(f, false) })
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	own = e.weighLocked(e.planLocked(f, false), f)

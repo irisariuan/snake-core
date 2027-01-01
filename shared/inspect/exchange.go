@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/extension"
 	"github.com/irisariuan/snake-core/shared/websock"
 	"github.com/irisariuan/snake-hiss/content"
 )
@@ -226,8 +227,10 @@ type Options struct {
 	Route func()
 
 	// Extensions asks those that Rules with the action content.Extension
-	// name; nil: none gives an answer.
+	// name; nil: none gives an answer. Started is told which triggers one started for
+	// the rules while it looked at a message; nil: they are lost.
 	Extensions Extensions
+	Started    func(extension string, all []extension.Start)
 
 	// Decoder undoes more encodings than package content knows by itself.
 	// AllEncodings leaves Accept-Encoding as it is; otherwise a site is

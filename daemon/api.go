@@ -24,6 +24,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/decide"
 	"github.com/irisariuan/snake-core/shared/dnslookup"
 	"github.com/irisariuan/snake-core/shared/extension"
+	"github.com/irisariuan/snake-core/shared/extension/ask"
 	"github.com/irisariuan/snake-core/shared/extension/keep"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/paint"
@@ -355,7 +356,7 @@ func handler(d api) http.Handler {
 			return
 		}
 		o := rules.Options{Mode: q.Mode, Cursor: -1, Apps: q.Apps, Stat: runtime.GOOS != "ios" && runtime.GOOS != "android" && !control.FromController(r),
-			Extensions: d.Config().ExtensionNames(), Networks: []string{}, Policies: map[string]int{}, NoApps: config.NoApps}
+			Extensions: d.Config().ExtensionNames(), Names: ask.Names(d.Config().Extensions), Networks: []string{}, Policies: map[string]int{}, NoApps: config.NoApps}
 		conf := d.Config()
 		for _, p := range conf.Policies {
 			_, o.Policies[p.Name] = conf.PolicyNamed(p.Name)
@@ -672,7 +673,7 @@ func handler(d api) http.Handler {
 		if t, ok := d.(*Daemon); ok && control.FromController(r) {
 			// Whether an extension is allowed here is not for it to know, nor
 			// does code of the person here run for what it types.
-			v, err = t.testAsking(app, q.Name, dst, nil)
+			v, err = t.testAsking(app, q.Name, dst, engine.AskNow{})
 		} else {
 			v, err = d.Test(app, q.Name, dst)
 		}

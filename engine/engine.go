@@ -824,9 +824,9 @@ func (e *Engine) plan(f decide.Flow) route {
 // planOr says where the rules send a flow, for all that goes by them, where an
 // extension that failed counts as one that said no. opening: the connection is
 // about to be opened, so what is decided is remembered. It may ask extensions,
-// so e.mu is not held.
+// so e.mu is not held. Their triggers wait for plan.
 func (e *Engine) planOr(f decide.Flow, opening bool) route {
-	f.Extensions = e.answers(f, func(f decide.Flow) { e.planNow(f, false) })
+	f.Extensions = e.looks(f, func(f decide.Flow) { e.planNow(f, false) })
 	return e.planNow(f, opening)
 }
 

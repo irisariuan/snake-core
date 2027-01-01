@@ -500,3 +500,36 @@ func TestExtensionHandOver(t *testing.T) {
 		t.Error("it was lost")
 	}
 }
+
+// A rule goes by a function of an extension once the person allowed its code here, and a
+// computer that manages this one does not learn what it answers.
+func TestExtensionFunction(t *testing.T) {
+	c := extensionConfig("// @function work(at: text): boolean\nfunction work(c, at) { return c.names.includes(at) }")
+	c.Policies[0].Domains = []string{"@rules 2.1", "use work from extension \"My-Work\"", "**.example and work(\"work.example\") -> route"}
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := c.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	o, err := NewOffline(path, NewLog(t.Logf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := func(name string) bool {
+		t.Helper()
+		var v struct{ Action string }
+		for range 20 { // as in TestExtensionAllowed
+			if callAPI(t, o.Handler(), "POST", "/v1/test", map[string]string{"name": name}, 200, &v); v.Action == "block" {
+				return true
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return false
+	}
+	if blocked("work.example") {
+		t.Error("it runs though nobody allowed it")
+	}
+	callAPI(t, o.Handler(), "POST", "/v1/extensions/My-Work/allow", map[string]string{"code": c.Extensions[0].Code}, 200, nil)
+	if !blocked("work.example") || blocked("play.example") {
+		t.Error("the function is not asked")
+	}
+}

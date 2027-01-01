@@ -132,14 +132,16 @@ func checkHiss(text string, o Options) Result {
 	var errs []error
 	if place == hiss.Interception {
 		var d *interception.Rules
-		d, errs = interception.Compile(text, nil)
+		d, errs = interception.CompileWith([]string{text}, nil, o.Names)
 		set = d.Set()
 	} else {
 		var d *ruleset.Rules
-		d, errs = ruleset.CompileHiss(text, nil)
+		d, errs = ruleset.CompileHissWith([]string{text}, nil, o.Names)
 		set = d.Set()
 	}
-	for _, err := range errs {
+	// What is wrong with names of extensions keeps no rule from being used when it comes
+	// from elsewhere, so only the editor says so.
+	for _, err := range slices.Concat(errs, set.OnSave) {
 		from, to := 0, len(raw[0])
 		var e *hiss.Error
 		if errors.As(err, &e) {
@@ -185,7 +187,7 @@ func checkHiss(text string, o Options) Result {
 	}
 	if o.Cursor >= 0 {
 		res.Completion = hiss.Complete(text, bytesAt(text, o.Cursor), place,
-			hiss.Known{Sites: o.Recent.Names, Extensions: o.Extensions, Networks: o.Networks, Policies: slices.Sorted(maps.Keys(o.Policies)), Devices: o.Devices})
+			hiss.Known{Sites: o.Recent.Names, Extensions: o.Extensions, Declares: o.Names, Networks: o.Networks, Policies: slices.Sorted(maps.Keys(o.Policies)), Devices: o.Devices})
 	}
 	return res
 }
