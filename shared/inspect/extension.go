@@ -93,6 +93,12 @@ func (x *Exchange) ran(r *content.Rule, did string, problem error) {
 	}
 }
 
+func (o *Options) started(r *content.Rule, all []extension.Start) {
+	if len(all) > 0 && o.Started != nil {
+		o.Started(r.Run.Name, all)
+	}
+}
+
 // ask asks the extension of a line about m, whose body is read before if there
 // is one to ask. ok: it answered and does not block.
 func (x *Exchange) ask(r *content.Rule, m *extension.Message, b *heldBody) (c extension.Change, ok, blocked bool) {
@@ -112,6 +118,7 @@ func (x *Exchange) ask(r *content.Rule, m *extension.Message, b *heldBody) (c ex
 		default:
 			c, err = x.o.Extensions.Answer(r.Run.Name, *m)
 		}
+		x.o.started(r, c.Starts)
 	}
 	switch {
 	case err == nil && c.Block:

@@ -23,6 +23,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/parsed"
 	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/content"
+	"github.com/irisariuan/snake-hiss/ruleset"
 	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
@@ -50,6 +51,10 @@ type Options struct {
 	// not known), and App made the request.
 	Rules *hiss.Set
 	App   config.App
+	// Extensions are those whose functions they can use (ask.Names), and Call asks
+	// one of these; nil: none has an answer.
+	Extensions hiss.Extensions
+	Call       func(q *hiss.Call) ruleset.Told
 }
 
 // What became of a line.

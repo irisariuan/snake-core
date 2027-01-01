@@ -7,6 +7,8 @@ import (
 	"unicode/utf16"
 
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/extension/ask"
+	"github.com/irisariuan/snake-hiss/suggest"
 )
 
 func TestCheckHiss(t *testing.T) {
@@ -137,5 +139,30 @@ func TestHissTurns(t *testing.T) {
 	r := Check("@rules 2\non time(22:00) -> turn_on(\"Work\"), turn_off(\"Gone\")\non time(23:00) -> turn_on(\"Two\")", Options{Mode: ModeSites, Cursor: -1, Policies: map[string]int{"Work": 1, "Two": 2}})
 	if r.Errors != 0 || r.Warnings != 2 || !strings.Contains(r.Lines[2].Warning, "several policies") || !strings.Contains(r.Lines[1].Warning, `no policy "Gone"`) {
 		t.Errorf("%+v", r)
+	}
+}
+
+// Names that an extension declares are checked and suggested.
+func TestHissExtensionNames(t *testing.T) {
+	names := ask.Names([]config.Extension{{Name: "Kids time", Code: "// @function over(minutes: number = 60): boolean\n// @trigger done\nfunction over() {}"}})
+	o := Options{Cursor: -1, Extensions: []string{"Kids time"}, Names: names}
+	for text, want := range map[string]string{
+		"use over, done from extension \"Kids time\"\na.example and over(5)": "",
+		"use other from extension \"Kids time\"\na.example":                  "other",
+		"use over from extension \"Work\"\na.example and over()":             "Work",
+		"use over from extension \"Kids time\"\na.example and over(\"x\")":   "minutes",
+	} {
+		got := ""
+		for _, l := range Check("@rules 2.1\n"+text, o).Lines {
+			got += l.Error
+		}
+		if (got == "") != (want == "") || !strings.Contains(got, want) {
+			t.Errorf("%s: %q", text, got)
+		}
+	}
+	text := "@rules 2.1\nuse over from extension \"Kids time\"\na.example and ov"
+	o.Cursor = len(text)
+	if c := Check(text, o).Completion; c == nil || !slices.ContainsFunc(c.Items, func(i suggest.Item) bool { return strings.HasPrefix(i.Text, "over") }) {
+		t.Errorf("%+v", c)
 	}
 }

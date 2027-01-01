@@ -141,7 +141,7 @@ func (c *Config) interceptHiss(p Policy) (x Intercept, ok bool) {
 	} else if !IsHiss(lines) { // agreed to when the policy was in version 1
 		return x, false
 	}
-	x.Hiss, x.Auto = strings.Join(lines, "\n"), auto
+	x.Hiss, x.Auto, x.Extensions = strings.Join(lines, "\n"), auto, c.Extensions
 	if strings.Contains(x.Hiss, "*") {
 		var err error
 		if x.Rules, _, err = c.hissSet(p); err != nil {

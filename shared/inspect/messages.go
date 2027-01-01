@@ -335,6 +335,7 @@ func (s *side) ask(kind byte, p []byte, cut, gone bool) (out []byte, drop bool) 
 				m.Text = &t
 			}
 			c, err = s.x.o.Extensions.WebSocket(r.Run.Name, m)
+			s.x.o.started(r, c.Starts)
 		}
 		switch {
 		case gone:

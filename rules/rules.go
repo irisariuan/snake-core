@@ -33,6 +33,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/irisariuan/snake-core/shared/config"
+	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/match"
 	"github.com/irisariuan/snake-hiss/suggest"
 )
@@ -131,6 +132,8 @@ type Options struct {
 	// extension: rules. nil: not known, and they are neither suggested nor
 	// reported as missing.
 	Extensions []string
+	// Names are what these add to rules in version 2 (ask.Names). nil: not known.
+	Names hiss.Extensions
 	// Devices are the names of the devices of this computer's Snake Server,
 	// to suggest for share=, Knows whether there is one of this name or
 	// address. nil: this device can have none.

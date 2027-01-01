@@ -27,9 +27,9 @@ func readHiss(o Options, host string) *hissTab {
 	if star == nil { // a policy took the request, so "*" has it
 		star, _ = hiss.Compile(host, hiss.Connections)
 	}
-	t.rules, t.errs = interception.Compile(t.text, star)
+	t.rules, t.errs = interception.CompileWith([]string{t.text}, star, o.Extensions)
 	apps := config.HissApps(t.rules.Set())
-	t.at = interception.Conn{Site: host, Device: o.App.Device, Facts: func(fact string, in map[string]*hiss.Node) (v hiss.Value, ok bool) {
+	t.at = interception.Conn{Call: o.Call, Site: host, Device: o.App.Device, Facts: func(fact string, in map[string]*hiss.Node) (v hiss.Value, ok bool) {
 		switch fact {
 		case "app", "device", "group":
 			return config.WhoFact(fact, in, o.App, apps)
@@ -66,7 +66,7 @@ func (t *hissTab) lines(out []Line, q content.Request, answered bool, rules *[]*
 		}
 	}
 	if len(t.errs) > 0 {
-		return // it could not be saved
+		return // it is not used
 	}
 	site := &hiss.Case{Names: []string{t.at.Site}, NoVars: true, Ask: func(fact string, in map[string]*hiss.Node) (hiss.Value, bool) { return t.at.Facts(fact, in) }}
 	for _, r := range t.rules.Set().Rules {

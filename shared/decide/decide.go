@@ -662,7 +662,8 @@ func (e *Engine) walk(f Flow, wide *string, y *asked) Verdict {
 
 // Asks is the extension that has to be asked before f can be decided, "" if
 // none is left: call it, put the answer into f.Extensions (not nil) and call
-// Asks again until it is "". Asking is not done here, as a script takes time
+// Asks again until it is "". Then f.Extensions.Asks has the question to a function
+// of an extension, if there is one. (Package ask does all of this.) Asking is not done here, as a script takes time
 // and Decide is called with locks held. Decide never asks: an extension without
 // an answer counts as failed. Nothing is remembered.
 func (e *Engine) Asks(f Flow) string {
@@ -675,7 +676,7 @@ func (e *Engine) Asks(f Flow) string {
 	return f.Extensions.Needs()
 }
 
-// UsesExtensions reports whether a policy has an extension: rule.
+// UsesExtensions reports whether a policy has an extension: rule, or a use line.
 func (e *Engine) UsesExtensions() bool { return e.extensions }
 
 // Place is the name of the saved router whose key is at, "" for none.

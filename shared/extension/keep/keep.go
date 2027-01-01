@@ -428,16 +428,25 @@ func (x *Keeper) close() {
 }
 
 // Look is who says how they would answer.
-func (x *Keeper) Look() ask.Extension {
+func (x *Keeper) Look() ask.Now {
 	if x == nil {
-		return nil
+		return ask.Now{}
 	}
-	return func(name string, c extension.Connection) (extension.Verdict, error) {
+	ready := func(name string) {
 		if x.mayAsk(name) {
 			x.stored()
 			x.Warm()
 		}
-		return x.Host.Look(name, c)
+	}
+	return ask.Now{
+		Extension: func(name string, c extension.Connection) (extension.Verdict, error) {
+			ready(name)
+			return x.Host.Look(name, c)
+		},
+		Function: func(name, function string, c extension.Connection, args []extension.Given) (extension.Called, error) {
+			ready(name)
+			return x.Host.LookCall(name, function, c, args)
+		},
 	}
 }
 

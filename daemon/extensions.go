@@ -14,6 +14,8 @@ import (
 	"github.com/irisariuan/snake-core/shared/extension"
 	"github.com/irisariuan/snake-core/shared/extension/keep"
 	"github.com/irisariuan/snake-core/shared/inspect"
+	hiss "github.com/irisariuan/snake-hiss"
+	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
 // Extensions (package shared/extension). Their code is in the settings, which
@@ -53,6 +55,24 @@ func statusFor(r *http.Request, d api) Status {
 func (d *Daemon) CloseExtensions() { d.ext.Close() }
 
 func (d *Daemon) withExtensions(f func(*keep.Keeper)) { f(d.ext) }
+
+// told asks a function that an extension declares about an app's connection to a site
+// that Snake opens (intercept.Proxy).
+func (d *Daemon) told(app config.App, site string, q *hiss.Call) ruleset.Told {
+	return d.eng.Told(decide.Flow{App: app, Names: []string{site}}, q)
+}
+
+// lookingAt is who says what the functions of extensions would answer about a request
+// that was there before.
+func lookingAt(x *keep.Keeper, of func(decide.Flow) extension.Connection, app config.App, site string) func(q *hiss.Call) ruleset.Told {
+	look := x.Look()
+	c := of(decide.Flow{App: app, Names: []string{site}})
+	return func(q *hiss.Call) ruleset.Told { return look.Told(q, c) }
+}
+
+func (d *Daemon) started(app config.App, site, name string, all []extension.Start) {
+	d.eng.Started(decide.Flow{App: app, Names: []string{site}}, name, all)
+}
 
 func (d *Daemon) connectionOf(f decide.Flow) extension.Connection { return d.eng.ConnectionOf(f) }
 

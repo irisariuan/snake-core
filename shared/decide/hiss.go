@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/extension"
+	"github.com/irisariuan/snake-core/shared/extension/ask"
 	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/ruleset"
 )
@@ -21,7 +23,7 @@ func compileHiss(c *config.Config, p config.Policy, asn ASNPrefixes) (d *ruleset
 	texts, err := c.HissTexts(p)
 	if err == nil {
 		var errs []error
-		if d, errs = ruleset.CompileHissAll(texts, asn); len(errs) == 0 {
+		if d, errs = ruleset.CompileHissWith(texts, asn, ask.Names(c.Extensions)); len(errs) == 0 {
 			return d, ""
 		}
 		err = errs[0]
@@ -103,6 +105,27 @@ func (e *Engine) Joined(s *Sessions, from, to string) {
 		}
 	}
 	s.Changed()
+}
+
+// Started tells rules in Hiss that an extension started triggers while it looked at
+// the traffic of f: on NAME(...) in each policy that is on.
+func (e *Engine) Started(f Flow, extension string, all []extension.Start) {
+	if f.Sessions == nil {
+		return
+	}
+	prof, _ := e.cfg.ProfileAt(f.At)
+	seen := map[int]bool{} // see Clock
+	for i := range e.pols {
+		p := &e.pols[i]
+		if !p.runs(prof) || !p.rules.Hiss() || seen[p.p.ID] {
+			continue
+		}
+		seen[p.p.ID] = true
+		for _, s := range all {
+			p.rules.Started(p.p.ID, p.flow(f), extension, s.Trigger, s.Text)
+		}
+	}
+	f.Sessions.Changed()
 }
 
 // Turn is a policy that rules with on time(...) turn on or off.

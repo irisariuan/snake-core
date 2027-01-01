@@ -730,6 +730,34 @@ function connection(c) {
 }
 ```
 
+Rules take the names with a `use` line, in version 2.1 of Hiss:
+
+```
+@rules 2.1
+use over_limit, lesson_done from extension "Kids time"
+
+var bonus = false
+on lesson_done("maths") -> set($bonus, true, for: 1h)
+
+games.example and over_limit(60) and not $bonus -> drop
+```
+
+```
+ a connection ─▶ rules ── "over_limit(60)?" ─▶ extension ─▶ true ─▶ drop
+                   ▲                                │
+                   └──── start("lesson_done") ──────┘
+```
+
+- It is asked only if its answer can still change what happens. An answer counts for 2 seconds
+  for the same connection and the same values. A connection, or a request, has up to 16 questions, which take
+  250 milliseconds at most together.
+- Without an answer (the extension is missing, not allowed, slow or broken) the line does not
+  count, or with `on_fail: drop` the connection is blocked. If the line could have sent it into a tunnel,
+  it goes through the tunnel. One that only watches changes nothing.
+- A trigger starts while the extension looks at traffic, so some rule has to ask it for that, as
+  `extension("Kids time")` or `run("Kids time")` does.
+- Functions also work in the MITM tab, and there the connection that they get has no address.
+
 - **A function** answers with a `boolean`, a `number` or a `text`, never with a place to send
   traffic to. It has 10 milliseconds, as `connection` has, and runs in the same script.
   One that answers with something else than it declares counts as a failure.

@@ -11,7 +11,9 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/inspect"
 	"github.com/irisariuan/snake-core/shared/parsed"
+	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/content"
+	"github.com/irisariuan/snake-hiss/ruleset"
 	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
@@ -363,5 +365,22 @@ func TestTryHiss(t *testing.T) {
 		if s := strings.Join(states, " "); s != c.states || got != c.want {
 			t.Errorf("%s:\n%s\n%s", c.lines, s, got)
 		}
+	}
+}
+
+// Functions of extensions are asked, and have no answer where that is not allowed.
+func TestTryHissExtension(t *testing.T) {
+	h, id := kept(t)
+	lines := []string{"@rules 2.1", "@place mitm", "use bad from extension \"Kids\"", "example.com and bad() -> drop", "example.com"}
+	o := Options{Lines: lines, Most: 1 << 20, Covers: func([]string) bool { return true }, Extensions: func(string) ([]*hiss.Declared, bool) {
+		d, _ := hiss.Declare("bad(): boolean", false)
+		return []*hiss.Declared{d}, true
+	}}
+	if r, err := Try(h, id, o); err != nil || !r.Opened || r.Blocked != "" {
+		t.Errorf("%+v %v", r, err)
+	}
+	o.Call = func(*hiss.Call) ruleset.Told { return ruleset.Told{Value: hiss.Yes(true)} }
+	if r, err := Try(h, id, o); err != nil || r.Blocked != "upload" || r.Lines[3].State != Matched {
+		t.Errorf("%+v %v", r, err)
 	}
 }

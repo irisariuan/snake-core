@@ -202,7 +202,9 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 	d.ext = newExtensions(path, logf)
 	d.ext.Changed = d.eng.ForgetExtensions
 	d.eng.SetExtensions(d.ext.Host.Connection)
+	d.eng.SetFunctions(d.ext.Host.Call)
 	d.mitm.Extensions = d.ext.Host
+	d.mitm.Call, d.mitm.Started = d.told, d.started
 	d.sessions = keepSessions(path, d.eng.Sessions(), logf)
 	if rs, ok := sys.(platform.ResolverSource); ok {
 		d.eng.SetResolvers([]netip.Addr{platform.DNS4, platform.DNS6}, rs.Resolvers)
@@ -920,13 +922,13 @@ type TunnelStatus struct {
 // "exits" config.Config.Exits and UseExits,
 // "hiss" rules in version 2 in config.Policy.Domains and RuleList.Domains, and
 // POST /v1/rules/format and /v1/rules/convert, "hiss_mitm" them in
-// config.Policy.MITM,
+// config.Policy.MITM, "hiss_extensions" the line use ... from extension in both,
 // "colours" POST /v1/colours,
 // "browser" POST /v1/browser, "browser_pages" its reports and
 // GET /v1/browser/pages,
 // "only_here" config.Policy.OnlyHere, RulesHere and the marks of the same name,
 // and "changes" in "parsed" of /v1/mitm/live/{id}.
-var features = []string{"country", "selection", "selection_speed", "dns_protocol", "own_dns", "dns_lists", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "mitm_requests", "policy_mitm", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "mitm_rewrite_site", "site_groups", "named_stars", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists", "mitm_try", "extensions_cloud", "mitm_auto", "exits", "browser", "browser_pages", "only_here", "mitm_accept", "extensions_test", "extensions_watch", "extensions_timer", "extensions_websocket", "hiss", "hiss_mitm", "colours"}
+var features = []string{"country", "selection", "selection_speed", "dns_protocol", "own_dns", "dns_lists", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "mitm_requests", "policy_mitm", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "mitm_rewrite_site", "site_groups", "named_stars", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists", "mitm_try", "extensions_cloud", "mitm_auto", "exits", "browser", "browser_pages", "only_here", "mitm_accept", "extensions_test", "extensions_watch", "extensions_timer", "extensions_websocket", "hiss", "hiss_mitm", "hiss_extensions", "colours"}
 
 // Status is the daemon's state.
 type Status struct {
@@ -1109,9 +1111,9 @@ func (d *Daemon) Test(app config.App, name string, dst netip.Addr) (decide.Verdi
 	return d.testAsking(app, name, dst, d.ext.Look())
 }
 
-// testAsking is Test, which asks ask about extensions; nil: all of them count
-// as failed.
-func (d *Daemon) testAsking(app config.App, name string, dst netip.Addr, ask engine.AskExtension) (decide.Verdict, error) {
+// testAsking is Test, which asks ask about extensions; an empty one: all of
+// them count as failed.
+func (d *Daemon) testAsking(app config.App, name string, dst netip.Addr, ask engine.AskNow) (decide.Verdict, error) {
 	if name == "" && !dst.IsValid() && !app.Known() {
 		return decide.Verdict{}, fmt.Errorf("give a name, an address or an app")
 	}
@@ -1121,11 +1123,11 @@ func (d *Daemon) testAsking(app config.App, name string, dst netip.Addr, ask eng
 	return d.testWith(decide.New(cfg, d.asn.prefixes), app, name, dst, ask), nil
 }
 
-func (d *Daemon) testWith(dec *decide.Engine, app config.App, name string, dst netip.Addr, ask engine.AskExtension) decide.Verdict {
+func (d *Daemon) testWith(dec *decide.Engine, app config.App, name string, dst netip.Addr, ask engine.AskNow) decide.Verdict {
 	return testFlow(dec, d.eng.At(), d.eng.Sessions(), app, name, dst, d.eng.Near(dst), d.eng.ReverseNames(dst), ask)
 }
 
-func testFlow(dec *decide.Engine, at string, s *decide.Sessions, app config.App, name string, dst netip.Addr, near bool, reverse []string, ask engine.AskExtension) decide.Verdict {
+func testFlow(dec *decide.Engine, at string, s *decide.Sessions, app config.App, name string, dst netip.Addr, near bool, reverse []string, ask engine.AskNow) decide.Verdict {
 	f := decide.Flow{At: at, App: app, Dst: dst, Sessions: s, Near: near}
 	if name != "" {
 		f.Names = []string{name}

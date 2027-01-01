@@ -2,10 +2,15 @@ package daemon
 
 import (
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/control"
+	"github.com/irisariuan/snake-core/shared/extension/ask"
+	"github.com/irisariuan/snake-core/shared/extension/keep"
 	"github.com/irisariuan/snake-core/shared/inspect"
 	rules "github.com/irisariuan/snake-core/shared/intercept/inspect"
 	"github.com/irisariuan/snake-core/shared/tryrule"
@@ -98,6 +103,9 @@ func tryRoutes(mux *http.ServeMux, d mitmAPI) {
 		}
 		if config.IsHiss(q.Lines) {
 			o.App = app
+			if slices.ContainsFunc(q.Lines, func(l string) bool { return strings.Contains(l, "use") }) {
+				o.Extensions = ask.Names(d.Config().Extensions)
+			}
 			if q.Policy != nil {
 				o.Rules, _ = d.Config().HissSet(*q.Policy) // nil: "*" has the site
 			}
@@ -106,9 +114,16 @@ func tryRoutes(mux *http.ServeMux, d mitmAPI) {
 			o.Content = set.Rules
 		}
 		one.Lock()
-		res, err := func() (tryrule.Result, error) {
+		res, err := func() (res tryrule.Result, err error) {
 			defer one.Unlock()
-			return tryrule.Try(h, q.ID, o)
+			if o.Extensions == nil || control.FromController(r) { // as for POST /v1/test
+				return tryrule.Try(h, q.ID, o)
+			}
+			d.withExtensions(func(x *keep.Keeper) {
+				o.Call = lookingAt(x, d.connectionOf, app, ev.Host)
+				res, err = tryrule.Try(h, q.ID, o)
+			})
+			return res, err
 		}()
 		if err != nil {
 			bad(w, err)

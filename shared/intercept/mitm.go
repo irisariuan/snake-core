@@ -44,6 +44,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/extension"
 	"github.com/irisariuan/snake-core/shared/intercept/inspect"
 	"github.com/irisariuan/snake-core/shared/mitm"
 	hiss "github.com/irisariuan/snake-hiss"
@@ -123,6 +124,12 @@ type Proxy struct {
 	// Extensions asks the extensions that extension: lines name (nil: they
 	// all count as failed).
 	Extensions inspect.Extensions
+	// Call asks a function that an extension declares for the rules, about an app's
+	// connection to a site; nil: none has an answer. Several requests ask at the same
+	// time. Started is told which triggers an extension started while it looked at such
+	// a connection.
+	Call    func(app config.App, site string, q *hiss.Call) ruleset.Told
+	Started func(app config.App, site, extension string, all []extension.Start)
 
 	// Sessions has the variables of rules in version 2, and which sites a device
 	// is connected with; Network answers their network(...) (known false: it is
@@ -1250,6 +1257,9 @@ func (m *Proxy) http(r Request, o *open, rules func() *inspect.Set, conn uint64,
 		if o.Extensions, o.Plain = m.Extensions, plain; way != nil {
 			o.Way = *way
 		}
+		if m.Started != nil {
+			o.Started = func(name string, all []extension.Start) { m.Started(r.App, r.Name, name, all) }
+		}
 		if r.Exchange != nil {
 			r.Exchange(o)
 		}
@@ -1610,10 +1620,15 @@ func (m *Proxy) EndFakes() {
 	if c == nil {
 		return
 	}
+	m.mu.Lock()
+	all := slices.Collect(maps.Keys(m.open))
+	m.mu.Unlock()
+	// Rules can ask an extension, which takes time.
+	all = slices.DeleteFunc(all, func(o *open) bool { return !o.answers(c) })
 	var stops []func()
 	m.mu.Lock()
-	for o := range m.open {
-		if o.stop != nil && o.answers(c) {
+	for _, o := range all {
+		if o.stop != nil {
 			stops = append(stops, o.stop)
 			o.stop = nil
 		}

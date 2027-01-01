@@ -18,6 +18,9 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/decide"
+	"github.com/irisariuan/snake-core/shared/extension"
+	"github.com/irisariuan/snake-core/shared/extension/keep"
 	"github.com/irisariuan/snake-core/shared/inspect"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/parsed"
@@ -92,6 +95,8 @@ type mitmAPI interface {
 	mitmWay() mitm.Way // nil: nothing is routed
 	Config() *config.Config
 	SetConfig(*config.Config) error
+	withExtensions(f func(*keep.Keeper))
+	connectionOf(f decide.Flow) extension.Connection
 }
 
 // phoneMITMConns: a phone gives a VPN little memory, and each intercepted
