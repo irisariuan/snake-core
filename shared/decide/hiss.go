@@ -15,7 +15,7 @@ import (
 // others.
 
 // compileHiss compiles the rules of a policy in Hiss with its lists. With a
-// mistake, which checked settings do not have, a line is missing that may be what
+// mistake, which an older Snake may have saved (config.Load), a line is missing that may be what
 // blocks a site: then all is blocked.
 func compileHiss(c *config.Config, p config.Policy, asn ASNPrefixes) (d *ruleset.Rules, bad string) {
 	texts, err := c.HissTexts(p)

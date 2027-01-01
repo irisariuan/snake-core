@@ -246,7 +246,7 @@ func (d *Daemon) saveFollowed(cfg *config.Config) (*config.Config, *followStore,
 		out = cfg
 	}
 	s, err = s.saved(d.path, next, func() error {
-		if err := check(out, d.asn.prefixes, d.logf); err != nil {
+		if err := check(out, d.path, d.asn.prefixes, d.logf); err != nil {
 			return clashes(out, err)
 		}
 		return out.Save(d.path)
@@ -336,7 +336,7 @@ func (d *Daemon) takeFollowed(change func(*config.Config, map[string]*followed) 
 // from being used. now is the one before: they must not make it larger than
 // an app can send back, or it could not be changed any more.
 func followable(cfg, now *config.Config) error {
-	if err := errors.Join(cfg.Validate(), rules.CheckSize(cfg)); err != nil {
+	if err := errors.Join(cfg.ValidateAfter(now), rules.CheckSize(cfg)); err != nil {
 		return clashes(cfg, err)
 	}
 	b, err := json.Marshal(cfg)
@@ -1102,7 +1102,7 @@ func (o *Offline) changeFollowed(change func(*config.Config, map[string]*followe
 func (o *Offline) saveLocked(cfg *config.Config, s *followStore, next map[string]*followed) error {
 	cfg, next = fit(cfg, next, false, false)
 	_, err := s.saved(o.path, next, func() error {
-		if err := check(cfg, o.asn.prefixes, o.log.Logf); err != nil {
+		if err := check(cfg, o.path, o.asn.prefixes, o.log.Logf); err != nil {
 			return err
 		}
 		return cfg.Save(o.path)

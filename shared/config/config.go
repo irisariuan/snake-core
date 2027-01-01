@@ -947,7 +947,7 @@ func Load(path string) (*Config, error) {
 	c.RenameDuplicateTunnels()
 	c.upgradeSiteLines()
 	c.upgradeStars()
-	if err := c.Validate(); err != nil {
+	if err := c.validateFor(func(string) bool { return true }); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return c, nil
@@ -1077,14 +1077,48 @@ func (c *Config) SavedRules(p Policy) (domains []string, asns []int, cidrs []str
 
 // Validate reports the first problem that makes the configuration
 // unusable.
-func (c *Config) Validate() error {
+func (c *Config) Validate() error { return c.validateFor(never) }
+
+func never(string) bool { return false }
+
+// ValidateAfter is Validate for a change of was. A new version of Snake can find a
+// mistake in rules in Hiss that an older one took. Where such rules are as they were
+// they stay, instead of keeping all the settings from being used or changed: the
+// policy blocks what it is for (decide.New), and a MITM tab opens nothing (package
+// intercept), until the person corrects them.
+func (c *Config) ValidateAfter(was *Config) error {
+	had := map[string]bool{}
+	for _, l := range was.RuleLists {
+		had[hissText(l.Domains)] = true
+	}
+	for _, p := range was.Policies {
+		had[hissText(p.MITM)], had[was.hissRules(was.Effective(p))] = true, true
+	}
+	return c.validateFor(func(rules string) bool { return had[rules] })
+}
+
+func hissText(lines []string) string { return strings.Join(lines, "\n") }
+
+// hissRules are a policy's rules with its lists.
+func (c *Config) hissRules(p Policy) string {
+	out := hissText(p.Domains)
+	for _, n := range p.Lists {
+		l, _ := c.List(n)
+		out += "\x00" + n + "\x00" + hissText(l.Domains)
+	}
+	return out
+}
+
+func (c *Config) validateFor(had func(rules string) bool) error {
 	if err := c.refuseNetwork(); err != nil {
 		return err
 	}
-	return c.validate()
+	return c.validate(had)
 }
 
-func (c *Config) validate() error {
+// validate checks all that a router's settings have too. had says whether rules in
+// Hiss were taken before.
+func (c *Config) validate(had func(rules string) bool) error {
 	if err := CheckExtensions(c.Extensions); err != nil {
 		return err
 	}
@@ -1232,7 +1266,7 @@ func (c *Config) validate() error {
 			return fmt.Errorf("rule list %q exists twice", l.Name)
 		}
 		lists[l.Name] = true
-		if err := CheckList(l); err != nil {
+		if err := CheckList(l); err != nil && !(inRules(err) && had(hissText(l.Domains))) {
 			return fmt.Errorf("rule list %q: %w", l.Name, err)
 		}
 	}
@@ -1325,6 +1359,9 @@ func (c *Config) validate() error {
 			return err
 		}
 		lines, err := tabLines(own.MITM)
+		if inRules(err) && had(hissText(own.MITM)) {
+			lines, err = own.MITM, nil
+		}
 		if err != nil {
 			return fmt.Errorf("%s: HTTPS interception: %w", where, err)
 		}
@@ -1376,7 +1413,7 @@ func (c *Config) validate() error {
 			return fmt.Errorf("%s: %w", where, err)
 		}
 		if IsHiss(p.Domains) {
-			if err := c.checkHiss(p); err != nil {
+			if err := c.checkHiss(p); err != nil && !(inRules(err) && had(c.hissRules(p))) {
 				return fmt.Errorf("%s: %w", where, err)
 			}
 			continue

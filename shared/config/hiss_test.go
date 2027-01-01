@@ -2,6 +2,9 @@ package config
 
 import (
 	"maps"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -224,5 +227,61 @@ func TestTabAsksNetwork(t *testing.T) {
 		if !inHiss(p).asksNetwork() {
 			t.Errorf("%+v", p)
 		}
+	}
+}
+
+// Rules that an older Snake took and this one finds a mistake in do not keep the
+// settings from being used or changed. Only what is new has to be right.
+func TestKeepsRefusedHiss(t *testing.T) {
+	bad := []string{"@rules 2", "a.example -> dorp"}
+	for name, c := range map[string]*Config{
+		"rules": inHiss(Policy{Domains: bad}),
+		"tab":   inHiss(Policy{Domains: []string{"@rules 2", "a.example"}, MITM: bad}),
+		"list":  inHiss(Policy{Domains: []string{"@rules 2", "a.example"}}, RuleList{Name: "l", Domains: bad}),
+	} {
+		if c.Validate() == nil {
+			t.Errorf("%s: a new mistake is taken", name)
+		}
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := c.Save(path); err != nil {
+			t.Fatal(err)
+		}
+		was, err := Load(path)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		p := was.Policies[0]
+		if got := [][]string{p.Domains, p.MITM}; !slices.Equal(got[0], c.Policies[0].Domains) || !slices.Equal(got[1], c.Policies[0].MITM) {
+			t.Errorf("%s: became %q", name, got)
+		}
+		now, _ := Load(path)
+		now.Policies[0].Enabled = false
+		if err := now.ValidateAfter(was); err != nil {
+			t.Errorf("%s: cannot be turned off: %v", name, err)
+		}
+		for _, lines := range []*[]string{&now.Policies[0].Domains, &now.Policies[0].MITM} {
+			if len(*lines) > 0 {
+				*lines = append(slices.Clone(*lines), "b.example -> dorp")
+			}
+		}
+		if now.ValidateAfter(was) == nil {
+			t.Errorf("%s: another mistake is taken", name)
+		}
+	}
+	// Other mistakes still count.
+	c := inHiss(Policy{Domains: bad, Lists: []string{"gone"}})
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Error("no JSON")
+	}
+	if err := c.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Error("a list that does not exist")
 	}
 }

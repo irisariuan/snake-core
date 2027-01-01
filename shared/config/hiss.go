@@ -137,6 +137,22 @@ func ExtensionsIn(lines []string) []string {
 	return d.Extensions()
 }
 
+// inRules: it is a mistake in the text of rules in Hiss.
+func inRules(err error) bool {
+	var e *hiss.Error
+	return errors.As(err, &e)
+}
+
+// TabMistake is what is wrong with the rules of a MITM tab in Hiss, which then
+// opens nothing.
+func TabMistake(lines []string) error {
+	if !IsHiss(lines) {
+		return nil
+	}
+	_, err := tabLines(lines)
+	return err
+}
+
 // checkHissText checks rules in Hiss by themselves.
 func checkHissText(text string) error {
 	d, errs := ruleset.CompileHiss(text, nil)
