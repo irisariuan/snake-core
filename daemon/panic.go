@@ -47,11 +47,13 @@ var (
 
 // check is cfg.Validate for a configuration about to be saved or used, and
 // compiles its rules once: one that panics is ErrMistake here, before it is
-// stored, where it would stop the next start too.
-func check(cfg *config.Config, asn decide.ASNPrefixes, logf func(string, ...any)) (err error) {
+// stored, where it would stop the next start too. path has the settings until now.
+func check(cfg *config.Config, path string, asn decide.ASNPrefixes, logf func(string, ...any)) (err error) {
 	defer caught(logf, "checking the settings", &err)
 	if err := cfg.Validate(); err != nil {
-		return err
+		if was, no := config.Load(path); no != nil || cfg.ValidateAfter(was) != nil {
+			return err
+		}
 	}
 	compileAll(cfg, asn)
 	return nil

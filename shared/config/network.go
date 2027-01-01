@@ -57,7 +57,7 @@ func (c *Config) ValidateNetwork() error {
 	if err := c.Network.validate(); err != nil {
 		return err
 	}
-	return c.validate()
+	return c.validate(allNew)
 }
 
 // refuseNetwork is an error for settings that only a router can use.

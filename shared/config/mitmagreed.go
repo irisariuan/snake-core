@@ -56,7 +56,7 @@ func (c *Config) LinesInUse(p Policy) []string {
 		return c.SiteLines(p)
 	}
 	if p.inHiss() {
-		if x, ok := c.interceptHiss(p); p.MITMAgreed != nil && ok {
+		if x, ok := c.interceptHiss(p); ok {
 			return strings.Split(x.Hiss, "\n")
 		}
 		return nil

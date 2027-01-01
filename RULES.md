@@ -944,6 +944,9 @@ Rules are in version 2 if their first line is `@rules 2`. All others are in vers
 - **Not in all apps yet.** An app that does not know version 2 colours and checks
   all rules as version 1. The router does not know version 2 at all. An older Snake
   does not load settings with such rules.
+- A newer Snake can find a mistake in a rule that an older one took. The settings
+  are still used and can be changed. Until you correct the rule, its policy blocks all
+  that it is for, or its MITM tab opens no site, and Snake says so.
 - Each policy and each rule list has its own version. A policy in version 2 can use
   lists in version 1: they are converted each time, and stay as they are. If a rule
   of the list has no form in version 2, the policy is not saved, and the message
