@@ -29,6 +29,7 @@ import (
 //	// @network !my.example.com  those of a policy, here with one left out
 //	// @message to sorter       messages to an extension, which has to ask for
 //	// @message from reader     those
+//	// @trigger lesson_done(subject: text)   a trigger for the rules (names.go)
 //
 // Each is a door: closed until the person of this device opens it. The names
 // of the doors are what the permission is kept by, so one that asks for
@@ -59,6 +60,8 @@ const (
 	WishNetwork  = "network"
 	WishTo       = "to"
 	WishFrom     = "from"
+	// WishTrigger starts rules. Name is that of the trigger.
+	WishTrigger = "trigger"
 	// WishExcept is a site that the network leaves out. No door: it counts
 	// whatever the person opens.
 	WishExcept = "except"
@@ -124,6 +127,15 @@ func Wishes(code string) (out []Wish, err *Error) {
 		}
 		had[w.Door] = true
 		out = append(out, w)
+	}
+	all, bad := Declares(code)
+	if err == nil {
+		err = bad
+	}
+	for _, d := range all {
+		if d.Trigger {
+			out = append(out, Wish{Door: WishTrigger + " " + d.Name, Kind: WishTrigger, Name: d.Name})
+		}
 	}
 	return out, err
 }

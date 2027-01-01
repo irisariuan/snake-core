@@ -678,6 +678,7 @@ func (x *Keeper) couldKnow(v View, c *CodeView) {
 	x.Warm()
 	x.stored()
 	me := extension.Party{Name: v.Name, Functions: x.Host.Check(v.Code).Info.Functions}
+	me.Declares, _ = extension.Declares(v.Code)
 	for _, w := range v.Wishes {
 		me.Open = append(me.Open, w.Wish)
 	}
@@ -693,6 +694,7 @@ func (x *Keeper) couldKnow(v View, c *CodeView) {
 			continue
 		}
 		p := extension.Party{Name: e.Name, Functions: a.Functions, Watch: a.Watch}
+		p.Declares, _ = extension.Declares(e.Code)
 		if len(a.Open) > 0 {
 			wishes, _ := extension.Wishes(e.Code)
 			for _, w := range wishes {

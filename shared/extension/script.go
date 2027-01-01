@@ -7,6 +7,7 @@ import (
 	"math"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"modernc.org/quickjs"
 
+	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/match"
 )
 
@@ -35,6 +37,8 @@ type script struct {
 	has     map[string]bool
 	desk    *desk
 	wishes  []Wish
+	// declares are the names it adds to the rules.
+	declares []*hiss.Declared
 }
 
 // question is one call of a function.
@@ -43,6 +47,9 @@ type question struct {
 	Head     []byte // a Connection or a Message, as JSON
 	Dry      bool   // nothing comes of what the script wants to have done
 	Body     *string
+	// declared is which function OnCall is for. Head says it too: this is only
+	// for the Host.
+	declared string
 }
 
 // reply is what came of it. Log is set with an error too.
@@ -53,7 +60,10 @@ type reply struct {
 	// did is what else it wants to have done. Only between the script and its
 	// runner: see backing.
 	did deeds
-	Err *Error
+	// Starts are the triggers it started.
+	Starts []Start
+	Lost   lost
+	Err    *Error
 	// death, with a Stopped, is which end of an engine it was. All questions
 	// that waited then have the same; 0 if the engine did not start.
 	death uint64
@@ -93,9 +103,14 @@ func load(code string, limits Limits, on backing, a access) (s *script, log []st
 	if err != nil {
 		return nil, nil, err
 	}
+	declares, err := Declares(code)
+	if err != nil {
+		return nil, nil, err
+	}
 	if s, err = newScript(limits); err != nil {
 		return nil, nil, err
 	}
+	s.declares = declares
 	s.wishes, s.desk = wishes, &desk{on: on, limits: limits, access: a}
 	err = s.guard(func() *Error {
 		if e := s.around(); e != nil {
@@ -168,14 +183,17 @@ func (s *script) around() error {
 		Shared []string `json:"shared"`
 		Sends  bool     `json:"sends"`
 		Net    bool     `json:"net"`
+		Starts []string `json:"starts"`
 	}
-	d.Shared = []string{}
+	d.Shared, d.Starts = []string{}, []string{}
 	for _, w := range s.wishes {
 		switch w.Kind {
 		case WishStorage:
 			d.Own = true
 		case WishShared:
 			d.Shared = append(d.Shared, match.ExtensionKey(w.Name))
+		case WishTrigger:
+			d.Starts = append(d.Starts, w.Name)
 		case WishTo:
 			d.Sends = true
 		case WishNetwork:
@@ -212,7 +230,13 @@ func (s *script) wrap(code string, host quickjs.HostFunc) error {
 
 // look finds the functions of the code.
 func (s *script) look(start time.Time) *Error {
-	out, err := s.call(s.limits.Start, start, "look", string(encode(functions)))
+	names := slices.Clone(functions)
+	for _, d := range s.declares {
+		if !d.Trigger {
+			names = append(names, d.Name)
+		}
+	}
+	out, err := s.call(s.limits.Start, start, "look", string(encode(names)))
 	if err != nil {
 		return err
 	}
@@ -222,6 +246,12 @@ func (s *script) look(start time.Time) *Error {
 	}
 	for _, f := range info.Functions {
 		s.has[f] = true
+	}
+	for _, d := range s.declares {
+		if !d.Trigger && !s.has[d.Name] {
+			return &Error{Kind: Code, Message: "the code has no function " + d.Name + ", though it declares one at its top"}
+		}
+		s.has[OnCall] = s.has[OnCall] || !d.Trigger
 	}
 	return nil
 }
@@ -259,7 +289,7 @@ func (s *script) ask(q question) (r reply) {
 	}()
 	if !s.has[q.Function] {
 		r.Err = &Error{Kind: Code, Message: "the code has no function " + q.Function}
-		if event(q.Function) || q.Function == OnWebSocket {
+		if event(q.Function) || q.Function == OnWebSocket || q.Function == OnCall {
 			r.Err = noFunction(q.Function)
 		} else if q.Function != OnConnection {
 			r.Err = &Error{Kind: Code, Message: "the code has neither a function request nor a function answer"}
@@ -273,10 +303,12 @@ func (s *script) ask(q question) (r reply) {
 	start := time.Now()
 	var out string
 	var err *Error
-	s.desk.begin()
+	s.desk.begin(q.Function)
 	defer s.desk.end() // nothing of a call that failed counts
 	if q.Function == OnConnection {
 		out, err = s.call(limit, start, "connection", string(q.Head))
+	} else if q.Function == OnCall {
+		out, err = s.call(limit, start, "declared", string(q.Head))
 	} else {
 		var body any
 		if q.Body != nil {
@@ -306,6 +338,7 @@ func (s *script) ask(q question) (r reply) {
 	if err != nil {
 		r.Head, r.Body = nil, nil
 	} else if did := s.desk.end(); !q.Dry {
+		r.Starts, r.Lost, did.Starts = did.Starts, s.desk.lost, nil
 		r.did = did
 	}
 	r.Err = err
@@ -335,7 +368,7 @@ func (s *script) check(q question, out string, limit time.Duration, start time.T
 	if g.Wrong != "" {
 		return nil, nil, &Error{Kind: Answer, Message: g.Wrong}
 	}
-	if q.Function == OnConnection || event(q.Function) || g.Block {
+	if q.Function == OnConnection || q.Function == OnCall || event(q.Function) || g.Block {
 		return []byte(out), nil, nil
 	}
 	if g.Same {

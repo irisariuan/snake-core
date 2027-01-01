@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/match"
 )
 
@@ -60,8 +61,10 @@ const (
 // doors are what an extension has beyond its answers. Under Host.mu.
 type doors struct {
 	wishes []Wish
-	access access
-	from   map[string]bool // whose messages it takes
+	// declares are the names it adds to the rules.
+	declares []*hiss.Declared
+	access   access
+	from     map[string]bool // whose messages it takes
 	// knows is what it could have been told since its code runs: its notes
 	// end with that.
 	knows Marks
@@ -77,11 +80,13 @@ type doors struct {
 	heavy int      // bytes in them
 	busy  bool     // someone is at them
 
-	since  time.Time // the beginning of a minute
-	sent   int       // messages in it
-	calls  int       // requests in it
-	lost   bool      // said in it that something was lost
-	flying int       // requests that are on their way
+	since     time.Time // the beginning of a minute
+	sent      int       // messages in it
+	starts    int       // triggers in it
+	unstarted lost      // what its log said of them in it
+	calls     int       // requests in it
+	lost      bool      // said in it that something was lost
+	flying    int       // requests that are on their way
 }
 
 // errand is something to tell an extension; done, if not nil, gets what became
@@ -179,6 +184,12 @@ func (h *Host) tells(k *known, function string) {
 		m.What = KnowsSites
 	case OnRequest, OnAnswer, OnWebSocket:
 		m.What = KnowsContents
+	case OnCall:
+		m.What = KnowsSites
+		if _, contents := asksOf(k.declares); contents {
+			k.knows[m] = true
+			m.What = KnowsContents
+		}
 	default:
 		return
 	}
@@ -371,7 +382,7 @@ func (q question) size() int {
 func (h *Host) minute(k *known) {
 	now := h.now()
 	if since := now.Sub(k.since); since < 0 || since >= time.Minute {
-		k.since, k.sent, k.calls, k.lost = now, 0, 0, false
+		k.since, k.sent, k.starts, k.calls, k.lost, k.unstarted = now, 0, 0, 0, false, 0
 	}
 }
 

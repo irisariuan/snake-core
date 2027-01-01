@@ -14,6 +14,7 @@ import (
 
 	"modernc.org/quickjs"
 
+	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/match"
 	"github.com/irisariuan/snake-hiss/protobuf"
 )
@@ -302,6 +303,7 @@ type bench struct {
 	run    [2]*script // as in loaded
 	calls  []call
 	sent   []send
+	starts []Start
 	heavy  int      // of room, by these two
 	logged []string // by the extension
 	lines  []string // by both
@@ -368,7 +370,7 @@ func (b *bench) ask(q question) (reply, error) {
 		*s = one
 	}
 	r := (*s).ask(q)
-	b.write(r.Log, true)
+	b.write(append(r.Log, r.Lost.texts()...), true)
 	if r.Err != nil {
 		if k := r.Err.Kind; k != Code && k != Answer && k != NoFunction {
 			(*s).close()
@@ -393,10 +395,14 @@ func (b *bench) ask(q question) (reply, error) {
 	for _, m := range r.did.Sends {
 		b.heavy += aCall + len(m.Text)
 	}
+	for _, s := range r.Starts {
+		b.heavy += aLine + len(s.Trigger) + len(s.Text)
+	}
 	if b.heavy > b.room() {
 		return r, errors.New("the extension sends too much for one test")
 	}
 	b.calls, b.sent = append(b.calls, r.did.Calls...), append(b.sent, r.did.Sends...)
+	b.starts = append(b.starts, r.Starts...)
 	return r, nil
 }
 
@@ -460,6 +466,8 @@ func (b *bench) call(args []any) (any, error) {
 	switch what := text(0); what {
 	case OnConnection:
 		return give(b.connection(text(1)))
+	case "call":
+		return give(b.declared(text(1), text(2), text(3)))
 	case OnRequest, OnAnswer:
 		return give(b.message(what, text(1)))
 	case OnWebSocket:
@@ -497,6 +505,16 @@ func (b *bench) call(args []any) (any, error) {
 			all = append(all, message(s))
 		}
 		return give(all, nil)
+	case "started":
+		type start struct {
+			Trigger string `json:"trigger"`
+			Text    string `json:"text"`
+		}
+		all := []start{}
+		for _, s := range b.starts {
+			all = append(all, start(s))
+		}
+		return give(all, nil)
 	case "logged":
 		return give(append([]string{}, b.logged...), nil)
 	case "get", "set", "names":
@@ -530,13 +548,99 @@ func (b *bench) call(args []any) (any, error) {
 	return nil, errors.New("there is no such function")
 }
 
-func (b *bench) connection(text string) (any, error) {
+func testConnection(text string) (Connection, error) {
 	c := Connection{Port: 443, Protocol: "tcp", Hour: 12, Weekday: 1}
-	if err := strict(text, &c); err != nil {
-		return nil, err
-	}
+	err := strict(text, &c)
 	if c.Apps == nil && c.App != "" {
 		c.Apps = []string{c.App}
+	}
+	return c, err
+}
+
+// declared calls a function that the code declares for rules. What goes to it is
+// written as the script gets it.
+func (b *bench) declared(name, of, args string) (any, error) {
+	all, _ := Declares(b.code)
+	d := declared(all, name, false)
+	if d == nil {
+		return nil, fmt.Errorf("the code does not declare this at its top: // @function %s(...)", short(name))
+	}
+	c, err := testConnection(of)
+	if err != nil {
+		return nil, err
+	}
+	var raw [][]any // nil for what is left out
+	if err := json.Unmarshal([]byte(args), &raw); err != nil {
+		return nil, err
+	}
+	if len(raw) > len(d.Params) {
+		return nil, fmt.Errorf("%s takes %d values, not %d", d.Name, len(d.Params), len(raw))
+	}
+	given := make([]Given, len(d.Params))
+	for i, p := range d.Params {
+		switch {
+		case i < len(raw) && len(raw[i]) == 1:
+			g, ok := testGiven(p, raw[i][0])
+			if !ok {
+				return nil, fmt.Errorf("%s: %s cannot be this. Write it as the function gets it: a time as \"22:30\", a duration in milliseconds, a speed in bytes a second", d.Name, p.Name)
+			}
+			given[i] = g
+		case !p.Left:
+			return nil, fmt.Errorf("%s: %s is missing", d.Name, p.Name)
+		case p.Default != nil:
+			given[i] = p.Default
+		}
+	}
+	q, bad := callQuestion(d, c, given)
+	if bad != nil {
+		return nil, bad
+	}
+	r, err := b.ask(q)
+	if err != nil {
+		return nil, err
+	}
+	v, bad := readCalled(d, r)
+	switch {
+	case bad != nil:
+		return nil, inCode(bad)
+	case d.Result == hiss.Bool:
+		return v.Num != 0, nil
+	case d.Result == hiss.Number:
+		return v.Num, nil
+	}
+	return v.Text, nil
+}
+
+// testGiven is forScript the other way round.
+func testGiven(p hiss.DeclaredParam, raw any) (out Given, ok bool) {
+	if raw == nil {
+		return nil, p.Type.None || p.Type.Left // as callQuestion
+	}
+	v := hiss.Value{Kind: p.Kind}
+	switch x := raw.(type) {
+	case string:
+		v.Text = x
+		if ok = p.Kind == hiss.Text || p.Kind == hiss.Site; p.Kind == hiss.Time {
+			at, err := time.Parse("15:04", x)
+			v.Text, v.Num, ok = "", float64(at.Hour()*60+at.Minute()), err == nil
+		}
+	case bool:
+		if ok = p.Kind == hiss.Bool; x {
+			v.Num = 1
+		}
+	case float64:
+		v.Num, ok = x, p.Kind == hiss.Number || p.Kind == hiss.Speed
+		if p.Kind == hiss.Long {
+			v.Num, ok = x/1000, true
+		}
+	}
+	return &v, ok
+}
+
+func (b *bench) connection(text string) (any, error) {
+	c, err := testConnection(text)
+	if err != nil {
+		return nil, err
 	}
 	r, err := b.ask(connectionQuestion(c))
 	if err != nil {

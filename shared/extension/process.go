@@ -49,6 +49,9 @@ type response struct {
 	Head     []byte `json:"head,omitempty"`
 	Log      string `json:"log,omitempty"` // see splitLog
 	Err      *Error `json:"err,omitempty"`
+	// Starts are the triggers it started.
+	Starts []Start `json:"starts,omitempty"`
+	Lost   lost    `json:"lost,omitempty"`
 	// Did, without a Question, is what the extension ID wants to have done.
 	Did *packedDeeds `json:"did,omitempty"`
 	ID  uint64       `json:"id,omitempty"`
@@ -164,7 +167,7 @@ func Serve(in io.Reader, out io.Writer, limits Limits) error {
 			defer m.order.Unlock()
 			mu.Lock()
 			defer mu.Unlock()
-			writeFrame(out, response{Question: q.Question, Head: a.Head, Log: strings.Join(a.Log, "\x00"), Err: a.Err}, a.Body)
+			writeFrame(out, response{Question: q.Question, Head: a.Head, Log: strings.Join(a.Log, "\x00"), Err: a.Err, Starts: a.Starts, Lost: a.Lost}, a.Body)
 		}()
 	}
 }
@@ -349,7 +352,7 @@ func (l *live) read(limits Limits) {
 			return // nobody asked this: it is not ours any more
 		}
 		w.hangs.Stop()
-		w.out <- reply{Head: a.Head, Body: body, Log: splitLog(a.Log), Err: a.Err}
+		w.out <- reply{Head: a.Head, Body: body, Log: splitLog(a.Log), Err: a.Err, Starts: a.Starts, Lost: a.Lost}
 	}
 }
 

@@ -3,6 +3,7 @@ package extension
 import (
 	"cmp"
 	"encoding/json"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -57,7 +58,7 @@ type Line struct {
 
 // State is how an extension does.
 type State struct {
-	// Paused is until when it is not asked, zero if it is.
+	// Paused is until when it, or a function that it declares, is not asked, zero if it is.
 	Paused time.Time `json:"paused,omitzero"`
 	// Problem is why its last answer is missing, "" if it is not.
 	Problem string `json:"problem,omitempty"`
@@ -95,6 +96,9 @@ type known struct {
 	// of has one for messages, one for connections, as they run apart, and
 	// one for what nobody waits for: that must not stop the others.
 	of [3]health
+	// each is for the functions that the code declares, each by itself: one
+	// that works must not hide that another one hangs each time.
+	each map[string]*health
 	doors
 }
 
@@ -141,8 +145,9 @@ func (h *Host) Set(all []Source) {
 		}
 		k := h.have[key]
 		if k == nil || k.Code != s.Code {
-			k = &known{lacks: map[string]bool{}}
+			k = &known{lacks: map[string]bool{}, each: map[string]*health{}}
 			k.wishes, _ = Wishes(s.Code)
+			k.declares, _ = Declares(s.Code)
 		}
 		if h.have[key] != nil && opens(k.Open, s.Open) {
 			h.refetch(k)
@@ -211,7 +216,11 @@ func (h *Host) State(name string) State {
 	if k == nil {
 		return s
 	}
-	for _, one := range k.of {
+	all := []*health{&k.of[0], &k.of[1], &k.of[2]}
+	for _, name := range slices.Sorted(maps.Keys(k.each)) {
+		all = append(all, k.each[name])
+	}
+	for _, one := range all {
 		if one.until.After(h.now()) && one.until.After(s.Paused) {
 			s.Paused = one.until
 		}
@@ -239,8 +248,10 @@ func (h *Host) connection(name string, c Connection, counts bool) (Verdict, erro
 	}
 	q := connectionQuestion(c)
 	q.Dry = !counts
-	watched, err := h.ask(name, 0, q, counts, func(r reply, _ bool) (e *Error) {
-		v, e = readVerdict(r)
+	watched, err := h.ask(name, 0, q, counts, func(r reply, watches bool) (e *Error) {
+		if v, e = readVerdict(r); e == nil && counts {
+			v.Starts = h.started(name, r, watches)
+		}
 		return e
 	})
 	if watched {
@@ -250,6 +261,9 @@ func (h *Host) connection(name string, c Connection, counts bool) (Verdict, erro
 			}
 		}
 		return Verdict{}, nil // also if it failed: else that would change something
+	}
+	if err != nil {
+		v = Verdict{}
 	}
 	return v, err
 }
@@ -270,10 +284,20 @@ func (h *Host) Ready(name, function string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	k := h.have[match.ExtensionKey(name)]
-	if err := h.asks(k, function); err != nil {
+	if err := h.asks(k, question{Function: function}); err != nil {
 		return err
 	}
 	return nil
+}
+
+func (k *known) healthOf(q question) *health {
+	if q.Function != OnCall {
+		return &k.of[healthOf(q.Function)]
+	}
+	if k.each[q.declared] == nil {
+		k.each[q.declared] = &health{}
+	}
+	return k.each[q.declared]
 }
 
 // healthOf is the place of a function in known.of.
@@ -294,6 +318,9 @@ func (h *Host) message(name, function string, m Message) (Change, error) {
 	watched, err := h.ask(name, 0, messageQuestion(function, m), true, func(r reply, watches bool) (e *Error) {
 		if c, e = readChange(function, m, r); e == nil && !watches {
 			e = h.changed(name, m, c)
+		}
+		if e == nil {
+			c.Starts = h.started(name, r, watches)
 		}
 		return e
 	})
@@ -320,6 +347,9 @@ func (h *Host) WebSocket(name string, m SocketMessage) (SocketChange, error) {
 	watched, err := h.ask(name, 0, socketQuestion(m), true, func(r reply, watches bool) (e *Error) {
 		if c, e = readSocket(m, r); e == nil && (c.Block || c.Text != nil) && !watches {
 			e = h.wrote(name)
+		}
+		if e == nil {
+			c.Starts = h.started(name, r, watches)
 		}
 		return e
 	})
@@ -425,7 +455,9 @@ func (h *Host) try(code string, q question) reply {
 	if err := tooLarge(q); err != nil {
 		return reply{Err: err}
 	}
-	return h.once(code, q)
+	r := h.once(code, q)
+	r.Log = append(r.Log, r.Lost.texts()...)
+	return r
 }
 
 // once asks code that is not in use. What is too long for any script does not
@@ -469,7 +501,7 @@ func (h *Host) ask(name string, only uint64, q question, counts bool, read func(
 	h.mu.Lock()
 	k := h.have[match.ExtensionKey(name)]
 	watched = k != nil && k.watching()
-	if err := h.asks(k, q.Function); err != nil {
+	if err := h.asks(k, q); err != nil {
 		h.mu.Unlock()
 		return watched, err
 	}
@@ -491,13 +523,18 @@ func (h *Host) ask(name string, only uint64, q question, counts bool, read func(
 	} else {
 		err = read(r, watched)
 	}
+	if err != nil && q.Function == OnCall && err.Kind != NoFunction {
+		named := *err
+		named.Message = short(q.declared + ": " + err.Message)
+		err = &named
+	}
 
 	h.mu.Lock()
 	if h.have[match.ExtensionKey(name)] != k || k.id != id {
 		h.mu.Unlock()
 		return watched, missing().Err // taken away meanwhile
 	}
-	tell := counts && h.count(k, q.Function, &k.of[healthOf(q.Function)], r, err)
+	tell := counts && h.count(k, q.Function, k.healthOf(q), r, err)
 	h.mu.Unlock()
 	if tell && h.paused != nil {
 		h.paused(name, err)
@@ -512,19 +549,23 @@ func (h *Host) ask(name string, only uint64, q question, counts bool, read func(
 // leaves room for what it adds.
 func tooLarge(q question) *Error {
 	if len(q.Head) > headLimit/2 {
+		if q.Function == OnCall {
+			return &Error{Kind: Large, Message: "the rule gives it more text than a function can get"}
+		}
 		return &Error{Kind: Large, Message: "the message has too many headers for an extension"}
 	}
 	return nil
 }
 
 // asks says why k is not asked, or nil.
-func (h *Host) asks(k *known, function string) *Error {
+func (h *Host) asks(k *known, q question) *Error {
+	function := q.Function
 	switch {
 	case k == nil:
 		return missing().Err
 	case k.id == 0:
 		return &Error{Kind: NotAllowed, Message: "it is not allowed on this device yet"}
-	case k.of[healthOf(function)].until.After(h.now()):
+	case k.healthOf(q).until.After(h.now()):
 		return &Error{Kind: Paused, Message: "it is paused, as it failed several times"}
 	case k.lacks[function], changes([]string{function}) && len(k.Functions) > 0 && !slices.Contains(k.Functions, function):
 		return noFunction(function)

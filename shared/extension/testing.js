@@ -116,6 +116,8 @@
     close: function snake_close(door) { snake_ask("close", text(door)); },
     shared: function snake_shared(name) { return storage(text(name)); },
     storage: own,
+    call: function snake_call(name, c, ...args) { return snake_ask("call", text(name), stringify(c ?? {}), stringify(args.map((a) => (a === undefined ? null : [a])))); },
+    get started() { return snake_ask("started"); },
     get requests() { return snake_ask("requests").map(snake_single); },
     get sent() { return snake_ask("sent"); },
     get log() { return snake_ask("logged"); },

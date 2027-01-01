@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -125,7 +126,7 @@ function answer(a) { a.body = a.body.toUpperCase(); return a }`
 		}
 		// Other code starts anew, without the old log.
 		h.Set([]Source{{Name: "a", Code: "function connection() { return false }", Allowed: true}})
-		if v, err := h.Connection("a", Connection{Names: []string{"a.example"}}); err != nil || v != (Verdict{}) || len(h.Log("a")) != 0 {
+		if v, err := h.Connection("a", Connection{Names: []string{"a.example"}}); err != nil || !reflect.DeepEqual(v, Verdict{}) || len(h.Log("a")) != 0 {
 			t.Errorf("%+v %v", v, err)
 		}
 	})
