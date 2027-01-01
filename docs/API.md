@@ -66,6 +66,7 @@ marked thing or rule under a new name gets the mark too. To remove a mark, send
 |---|---|---|
 | `POST /v1/rules/check` | C | Colors, mistakes and suggestions for a rule editor |
 | `POST /v1/rules/format` | C | Rules in version 2 in the usual form |
+| `POST /v1/colours` | C | Colors for code in an editor. `type` is its content type: JavaScript, JSON, HTML, XML or CSS. Nothing is saved |
 | `POST /v1/rules/convert` | C | Rules of version 1 in version 2, with notes on what differs. `lists` says that the policy uses rule lists. Nothing is saved |
 | `POST /v1/lists/read`, `POST /v1/lists/text` | C | Reads a rule list from text, and writes one |
 

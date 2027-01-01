@@ -8,7 +8,6 @@ package parsed
 import (
 	"bytes"
 	"encoding/hex"
-	"encoding/json"
 	"mime"
 	"net/http"
 	"net/url"
@@ -17,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/irisariuan/snake-core/shared/inspect"
+	"github.com/irisariuan/snake-core/shared/paint"
 )
 
 // The kinds of a Body.
@@ -74,7 +74,7 @@ type Body struct {
 }
 
 // Run is a piece of a text. Kind is how to colour it: "key", "string",
-// "number", "word", "comment", "tag" or "" (as usual).
+// "number", "word", "comment", "tag", "call" or "" (as usual).
 type Run struct {
 	Kind string `json:"kind,omitempty"`
 	Text string `json:"text"`
@@ -222,19 +222,11 @@ func body(headers []string, text string, picture []byte, cut bool) *Body {
 	}
 	text = strings.TrimPrefix(clean(text), `\u{feff}`)
 	var p pieces
-	switch b.Format = format(mt, text); b.Format {
-	case "JSON":
+	switch b.Format = paint.Format(mt, text); b.Format {
+	case paint.JSON:
 		p.json(text)
-	case "SSE":
-		p.events(text)
-	case "HTML", "XML", "SVG":
-		p.markup(text, b.Format == "HTML")
-	case "JavaScript":
-		p.code(text, true)
-	case "CSS":
-		p.code(text, false)
 	default:
-		p.add("", text)
+		p.painted(b.Format, text)
 	}
 	b.Blocks = blocks(p.done())
 	return b
@@ -254,30 +246,6 @@ func contentType(headers []string) (mt, charset string) {
 		return mt, strings.ToLower(params["charset"])
 	}
 	return "", ""
-}
-
-func format(mt, text string) string {
-	start := strings.TrimSpace(text)
-	switch {
-	case mt == "image/svg+xml":
-		return "SVG"
-	case mt == "text/event-stream":
-		return "SSE"
-	case strings.HasSuffix(mt, "json"), strings.HasSuffix(mt, "json5"), strings.HasSuffix(mt, "json-seq"):
-		return "JSON"
-	// Much JSON is sent as something else.
-	case start != "" && (start[0] == '{' || start[0] == '[') && json.Valid([]byte(start)):
-		return "JSON"
-	case mt == "text/html", mt == "application/xhtml+xml":
-		return "HTML"
-	case strings.HasSuffix(mt, "xml"):
-		return "XML"
-	case strings.HasSuffix(mt, "javascript"), mt == "application/ecmascript":
-		return "JavaScript"
-	case mt == "text/css":
-		return "CSS"
-	}
-	return ""
 }
 
 // imageFormat goes by the first bytes: what the site says may be wrong.

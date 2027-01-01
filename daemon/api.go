@@ -26,6 +26,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/extension"
 	"github.com/irisariuan/snake-core/shared/extension/keep"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
+	"github.com/irisariuan/snake-core/shared/paint"
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snake-core/snakey"
 )
@@ -42,6 +43,7 @@ import (
 //	POST /v1/snakey/pair/join/{id}/answer  {"entered":[5 of {"n","color"}]} the server shows, {"match":true} after comparing, or {} to stop -> {"conf","pin","mamba_key","listed"} or {"error"}
 //	GET  /v1/records   the newest decided connections
 //	POST /v1/rules/check {"text","mode","cursor"} -> parts, problems, suggestions (package rules)
+//	POST /v1/colours {"text","type":"text/javascript"} -> {"format","parts"} (package shared/paint)
 //	POST /v1/lists/read  {"text"} -> {"list","left_out","left_out_count","converted"} a rule list from a file's text
 //	POST /v1/lists/text  a rule list -> {"text"} the same as a .rules file
 //	POST /v1/test      {"app":"/path","id":"bundle.id","name":"host","dst":"1.2.3.4"} -> verdict
@@ -375,6 +377,15 @@ func handler(d api) http.Handler {
 			})
 		}
 		writeJSON(w, rules.Check(q.Text, o))
+	})
+	// The colours of code in an editor: {"text", "type": its content type}.
+	mux.HandleFunc("POST /v1/colours", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Text, Type string }
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, configMax)).Decode(&q); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, paint.Text(q.Type, q.Text))
 	})
 	// Rules in version 2: {"text"} -> the same rules in the usual form.
 	mux.HandleFunc("POST /v1/rules/format", func(w http.ResponseWriter, r *http.Request) {

@@ -204,7 +204,7 @@ func TestControlByPairedDevice(t *testing.T) {
 		}
 	}
 	// What it may do besides; the answers are the local API's own.
-	for p, want := range map[string]int{`POST /v1/test {"name":"example.com"}`: 200, `POST /v1/rules/check {"text":"app:/no/such/program"}`: 200, `POST /v1/rules/format {"text":"a.example"}`: 200, `POST /v1/rules/convert {"text":"a.example"}`: 200,
+	for p, want := range map[string]int{`POST /v1/test {"name":"example.com"}`: 200, `POST /v1/rules/check {"text":"app:/no/such/program"}`: 200, `POST /v1/rules/format {"text":"a.example"}`: 200, `POST /v1/colours {"text":"let a","type":"text/javascript"}`: 200, `POST /v1/rules/convert {"text":"a.example"}`: 200,
 		`POST /v1/lists/read {"text":"a.example"}`: 200, `POST /v1/lists/text {"name":"x","domains":["a.example"]}`: 200,
 		`POST /v1/home/check {}`: 200, `POST /v1/home/copies {}`: 502, `GET /v1/home/copies `: 502, `POST /v1/home/copies/icons {"icons":[1,2,3,4]}`: 502, `POST /v1/snakey/import {}`: 400,
 		`GET /v1/follow `: 200, `POST /v1/follow {"router":"x"}`: 400, `POST /v1/follow/stop {"router":"x"}`: 200, `POST /v1/follow/tunnels {"router":"x"}`: 400,
