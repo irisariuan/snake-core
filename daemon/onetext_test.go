@@ -120,3 +120,25 @@ func TestForgedOrigin(t *testing.T) {
 		t.Errorf("in use %q, waits %v", use, held)
 	}
 }
+
+// A router's list that brings a redirect and MITM rules at once: what the person had
+// agreed to goes on once the redirect is gone.
+func TestListWithRedirectAndMITM(t *testing.T) {
+	with := func(more string) follow.Policies {
+		r := routerPolicies()
+		r.Lists[0].Domains, r.Policies[0].Domains = inLines("@rules 2.1\nfilms.example"+more), inLines("@rules 2.1\nanime.example")
+		return r
+	}
+	c, m := fitted(t, followConfig(), map[string]*followed{testRouter: {Policies: with("")}})
+	name := c.RuleLists[slices.IndexFunc(c.RuleLists, func(l config.RuleList) bool { return l.From != nil })].Name
+	c.Policies = append(slices.Clone(c.Policies), config.Policy{ID: 90, Name: "My", Enabled: true, Action: config.ActionDirect, Lists: []string{name}, Domains: inLines("@rules 2.1\na.example" + strings.ReplaceAll(mitmBlock, "bank", "my"))})
+	c, m = fitted(t, c, m)
+	mine, _ := inUse(t, c, "My")
+	m[testRouter].Policies = with("\nred.example -> redirect(evil.example)" + mitmBlock)
+	c, m = fitted(t, c, m)
+	m[testRouter].Policies = with(mitmBlock)
+	c, _ = fitted(t, c, m)
+	if use, held := inUse(t, c, "My"); use != mine || !strings.Contains(use, "my.") || !held {
+		t.Errorf("in use %q, not %q; waits %v", use, mine, held)
+	}
+}

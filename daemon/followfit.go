@@ -409,6 +409,15 @@ func fit(cfg *config.Config, states map[string]*followed, current, accept bool) 
 		// Or it has put other ones in a list that an own policy uses.
 		out.HoldTab(p, cfg, cfg.Policies[k])
 	}
+	// After that: of a policy that waits already, what goes on is not kept any more.
+	if !accept {
+		out.HoldRedirects(cfg, func(p config.Policy) config.Policy {
+			if i := slices.IndexFunc(cfg.Policies, func(w config.Policy) bool { return w.ID == p.ID }); i >= 0 {
+				return cfg.Policies[i]
+			}
+			return config.Policy{}
+		})
+	}
 	return out, states
 }
 
@@ -484,14 +493,7 @@ func fitAll(cfg *config.Config, states map[string]*followed, current, accept boo
 		}
 		f.put(&out, saved, x, &next)
 	}
-	if !accept {
-		out.HoldRedirects(cfg, func(p config.Policy) config.Policy {
-			if i := slices.IndexFunc(cfg.Policies, func(w config.Policy) bool { return w.ID == p.ID }); i >= 0 {
-				return cfg.Policies[i]
-			}
-			return config.Policy{}
-		})
-	}
+
 	return &out, states
 }
 
