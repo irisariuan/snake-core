@@ -179,7 +179,7 @@ func letters(s string) string {
 // painted colours s as it is. The letters of strings in JSON show as such.
 func (p *pieces) painted(format, s string) {
 	paint.Each(format, s, func(kind, s string) {
-		if format == paint.JSON || format == paint.Events {
+		if (format == paint.JSON || format == paint.Events) && (kind == "key" || kind == "string") {
 			s = letters(s)
 		}
 		p.add(kind, s)
