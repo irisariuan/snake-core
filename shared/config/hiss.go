@@ -198,6 +198,67 @@ func (c *Config) PolicyNamed(name string) (id, n int) {
 	return id, n
 }
 
+// SwitchedOn are the policies that a rule of one that is on anywhere turns on when the
+// device comes onto a network or leaves it (on join, on leave). While it is not known
+// where the device is, they count as on.
+func (c *Config) SwitchedOn() map[int]bool {
+	var out map[int]bool
+	for _, p := range c.Policies {
+		if !c.MayRun(p) {
+			continue
+		}
+		for _, s := range c.Switches(p) {
+			if id, n := c.PolicyNamed(s.Policy); s.On && n == 1 {
+				if out == nil {
+					out = map[int]bool{}
+				}
+				out[id] = true
+			}
+		}
+	}
+	return out
+}
+
+// Switches are what a policy's rules turn on or off when the network changes.
+func (c *Config) Switches(p Policy) []ruleset.Switch {
+	p = c.Effective(p)
+	if !IsHiss(p.Domains) || p.AllTraffic && !p.AllTrafficRules || p.From != nil {
+		return nil
+	}
+	net, turns := false, false // most rules say nothing of both, and long ones take long to compile
+	for _, l := range p.Domains {
+		net = net || strings.Contains(l, "join") || strings.Contains(l, "leave")
+		turns = turns || strings.Contains(l, "turn_o")
+	}
+	if !net || !turns {
+		return nil
+	}
+	d, _ := ruleset.CompileHiss(hissText(p.Domains), nil)
+	return d.Switches()
+}
+
+// BadSwitch says what is wrong with a rule that turns a policy on or off when the network
+// changes. at is where the device then is, as in PlaceOf. Such a rule does nothing.
+func (c *Config) BadSwitch(p Policy, s ruleset.Switch, at string) error {
+	id, n := c.PolicyNamed(s.Policy)
+	switch {
+	case n != 1: // decide.New tells
+	case id == p.ID && !s.On:
+		return fmt.Errorf("a policy cannot turn itself off when the network changes, as it could not turn itself on again: write this rule in another policy than %q", s.Policy)
+	case s.On && s.Leave:
+		i := slices.IndexFunc(c.Policies, func(p Policy) bool { return p.ID == id })
+		if c.direct(c.Policies[i], at) {
+			return fmt.Errorf("on leave(...) cannot turn on %q, which goes out directly: whoever keeps your router from answering could turn it on", s.Policy)
+		}
+	}
+	return nil
+}
+
+func (c *Config) direct(p Policy, at string) bool {
+	a := c.PlaceOf(c.Effective(p), at).Action
+	return a == ActionDirect || a == PlaceRouterDecides
+}
+
 // noTurns refuses rules that turn policies on or off where others write them.
 func noTurns(text, why string) error {
 	if !strings.Contains(text, "turn_o") {
@@ -233,6 +294,9 @@ func (c *Config) checkHiss(p Policy, had hadText) error {
 		if err := noTurns(strings.Join(p.Domains, "\n"), "the rules of a policy from a router cannot turn policies of this device on or off"); err != nil {
 			return err
 		}
+	}
+	if c.Network != nil && len(c.Switches(p)) > 0 {
+		return errors.New("a router joins no network, so on join(...) and on leave(...) cannot turn policies on or off here")
 	}
 	texts, err := c.HissTexts(p)
 	if err != nil || len(texts) == 1 {

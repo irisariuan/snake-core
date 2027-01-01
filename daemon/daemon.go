@@ -153,6 +153,12 @@ type Daemon struct {
 	// sessions keeps what rules with ttl=-1 decided (sessions.go).
 	sessions *sessionsFile
 
+	// turns are policies that a change of the network turns on or off. turning is held
+	// while that is done, before mu; with it placed is what lastPlace has.
+	turns   dueTurns
+	turning sync.Mutex
+	placed  string
+
 	homeKick chan struct{}
 	// refusalLook is when a router that refused a connection was last
 	// looked at for it (lookAfterRefusal).
@@ -206,6 +212,7 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 	d.mitm.Extensions = d.ext.Host
 	d.mitm.Call, d.mitm.Started = d.told, d.started
 	d.sessions = keepSessions(path, d.eng.Sessions(), logf)
+	d.readPlace()
 	if rs, ok := sys.(platform.ResolverSource); ok {
 		d.eng.SetResolvers([]netip.Addr{platform.DNS4, platform.DNS6}, rs.Resolvers)
 	}

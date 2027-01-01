@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/irisariuan/snake-core/engine"
@@ -161,7 +164,7 @@ func (d *Daemon) CheckHome(ctx context.Context) HomeStatus {
 		if st.State == HomeAt {
 			at = st.Key
 		}
-		d.eng.HomeKnown(at, routes)
+		d.turns.wait(d.eng.HomeKnown(at, routes))
 		d.sendHealthLocked() // another profile's exits may have another fastest tunnel
 		d.setLocalLocked(cfg, home)
 		if was != st.State {
@@ -169,6 +172,7 @@ func (d *Daemon) CheckHome(ctx context.Context) HomeStatus {
 		}
 	}
 	d.mu.Unlock()
+	d.turnByNetwork()
 	if same {
 		at := ""
 		if home != nil {
@@ -177,6 +181,64 @@ func (d *Daemon) CheckHome(ctx context.Context) HomeStatus {
 		d.lookFollows(cfg, at)
 	}
 	return st
+}
+
+// turnByNetwork turns policies on and off where a change of the network asks for it, and
+// keeps where the device is for the next start. What fails is tried again at the next look.
+func (d *Daemon) turnByNetwork() {
+	d.turning.Lock()
+	defer d.turning.Unlock()
+	d.mu.Lock()
+	due := d.turns
+	d.mu.Unlock()
+	if len(due.turns) > 0 {
+		if err := d.turnPolicies(due.turns, due.profile); err != nil {
+			d.logf("rules that start when the network changes could not turn policies on or off, and try again: %v", err)
+			return
+		}
+		d.mu.Lock()
+		if slices.Equal(d.turns.turns, due.turns) && d.turns.profile == due.profile {
+			d.turns = dueTurns{}
+			d.eng.Turned()
+		}
+		d.mu.Unlock()
+	}
+	d.keepPlace()
+}
+
+// lastPlace is the file with the key of the saved router on whose network the device is,
+// or nothing: rules with on join(...) and on leave(...) start at the next start of Snake
+// if it was moved meanwhile.
+func (d *Daemon) lastPlace() string { return filepath.Join(filepath.Dir(d.path), "network") }
+
+func (d *Daemon) readPlace() {
+	if b, err := os.ReadFile(d.lastPlace()); err == nil {
+		d.placed = string(b)
+		d.eng.SetLast(d.placed)
+	} else {
+		d.placed = "?" // none is
+	}
+}
+
+// keepPlace writes it where it changed. d.turning is held.
+func (d *Daemon) keepPlace() {
+	at, known := d.eng.Placed()
+	if d.path == "" || !known || at == d.placed {
+		return
+	}
+	f, err := os.CreateTemp(filepath.Dir(d.path), ".network-*") // mode 0600
+	if err == nil {
+		defer os.Remove(f.Name())
+		_, err = f.WriteString(at)
+		if err = errors.Join(err, f.Close()); err == nil {
+			err = os.Rename(f.Name(), d.lastPlace())
+		}
+	}
+	if err != nil {
+		d.logf("keeping which network this is: %v", err)
+		return
+	}
+	d.placed = at
 }
 
 // forgetRouterLocked drops what was seen of the network's router: the

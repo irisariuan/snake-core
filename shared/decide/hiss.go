@@ -34,6 +34,32 @@ func compileHiss(c *config.Config, p config.Policy, asn ASNPrefixes) (d *ruleset
 	return d, err.Error()
 }
 
+// RefuseSave says what in the settings a person is not to save over was, though settings
+// that have it already are used: RefuseClashes, and rules that turn policies on or off
+// without effect (config.BadSwitch).
+func RefuseSave(c, was *config.Config) error {
+	bad := func(c *config.Config, p config.Policy) error {
+		for _, s := range c.Switches(p) {
+			if err := c.BadSwitch(p, s, ""); err != nil {
+				return fmt.Errorf("policy %q: %w", p.Name, err)
+			}
+		}
+		return nil
+	}
+	had := map[string]bool{}
+	for _, p := range was.Policies {
+		if err := bad(was, p); err != nil {
+			had[err.Error()] = true
+		}
+	}
+	for _, p := range c.Policies {
+		if err := bad(c, p); err != nil && !had[err.Error()] {
+			return err
+		}
+	}
+	return RefuseClashes(c, was)
+}
+
 // RefuseClashes says which rules of a policy and of its lists, or of two lists, can be
 // for the same connection and say different things, where nothing tells which one counts
 // (version 2.1). It is for settings that a person saves over was. All else is taken: a
@@ -125,25 +151,69 @@ func (e *Engine) hasNetwork(name string) bool {
 }
 
 // Joined tells rules in Hiss that the device came from one place to another (keys
-// of saved routers, "": away), for on join(...) and on leave(...).
-func (e *Engine) Joined(s *Sessions, from, to string) {
-	if from == to {
-		return
-	}
+// of saved routers, "": away), for on join(...) and on leave(...). It gives back which
+// policies they turn on or off, each once, and in which profile, as Clock does. Where one
+// rule turns a policy on and another turns it off, it is on.
+func (e *Engine) Joined(s *Sessions, from, to string) (out []Turn, profile int) {
 	prof, _ := e.cfg.ProfileAt(to)
+	if prof != nil {
+		profile = prof.ID
+	}
+	if from == to {
+		return nil, profile
+	}
+	on, seen := map[int]bool{}, map[int]bool{} // see Clock
+	tell := func(p *policy, at string, join bool) {
+		for _, t := range p.rules.Joined(s, p.p.ID, e.routerName[at], join) {
+			id, n := e.cfg.PolicyNamed(t.Policy)
+			if n == 1 && e.cfg.BadSwitch(p.p, ruleset.Switch{Turn: t, Leave: !join}, to) == nil {
+				on[id] = on[id] || t.On
+			}
+		}
+	}
 	for i := range e.pols {
 		p := &e.pols[i]
-		if !p.runs(prof) || !p.rules.Hiss() {
+		if !p.runs(prof) || !p.rules.Hiss() || seen[p.p.ID] {
 			continue
 		}
+		seen[p.p.ID] = true
 		if from != "" {
-			p.rules.Joined(s, p.p.ID, e.routerName[from], false)
+			tell(p, from, false)
 		}
 		if to != "" {
-			p.rules.Joined(s, p.p.ID, e.routerName[to], true)
+			tell(p, to, true)
 		}
 	}
 	s.Changed()
+	for _, id := range slices.Sorted(maps.Keys(on)) {
+		out = append(out, Turn{id, on[id]})
+	}
+	return out, profile
+}
+
+// On reports whether the policy is on at a place.
+func (e *Engine) On(policy int, at string) bool {
+	prof, _ := e.cfg.ProfileAt(at)
+	i := slices.IndexFunc(e.cfg.Policies, func(p config.Policy) bool { return p.ID == policy })
+	return i >= 0 && e.cfg.On(e.cfg.Policies[i], prof)
+}
+
+// Lifts: a policy that is off, and counts as on while it is not known where the device
+// is, goes through this tunnel, which then does not run.
+func (e *Engine) Lifts(tunnel string) bool { return e.lifts[tunnel] }
+
+// counts is runs, and while it is not known where the device is, so for a policy that a
+// change of the network can turn on. Not for one that goes out directly: nothing would
+// say that the device is where that is wanted.
+func (p *policy) counts(prof *config.Profile, f Flow) bool {
+	if p.runs(prof) {
+		return true
+	}
+	if !f.Unplaced || !p.may || !p.exitIn(prof) {
+		return false
+	}
+	a := p.e.cfg.PlaceOf(p.p, f.At).Action
+	return a != config.ActionDirect && a != config.PlaceRouterDecides
 }
 
 // Started tells rules in Hiss that an extension started triggers while it looked at
@@ -167,7 +237,7 @@ func (e *Engine) Started(f Flow, extension string, all []extension.Start) {
 	f.Sessions.Changed()
 }
 
-// Turn is a policy that rules with on time(...) turn on or off.
+// Turn is a policy that rules with on time(...), on join(...) or on leave(...) turn on or off.
 type Turn struct {
 	ID int
 	On bool
@@ -261,6 +331,9 @@ func (e *Engine) Clock(s *Sessions, from, to time.Time, at string, unplaced bool
 // offBefore is a policy that was off, so that its rules are not compiled, with what
 // it does by the clock; nil: it was not, or it does nothing.
 func (e *Engine) offBefore(id int) *policy {
+	if slices.ContainsFunc(e.pols, func(p policy) bool { return p.p.ID == id }) {
+		return nil // it is there all the same (counts)
+	}
 	for _, p := range e.cfg.Policies {
 		if p.ID != id || e.cfg.MayRun(p) || !e.cfg.FolderOn(p) || !config.IsHiss(p.Domains) || p.AllTraffic && !p.AllTrafficRules {
 			continue

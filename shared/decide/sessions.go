@@ -88,7 +88,7 @@ func (e *Engine) Looked(s *Sessions, app config.App, at string, unplaced bool, n
 	prof, _ := e.cfg.ProfileAt(at)
 	for i := range e.pols {
 		p := &e.pols[i]
-		if !p.runs(prof) || !p.rules.Remembers() || killOnly && !p.keeps(e.cfg.PlaceOf(p.p, at)) {
+		if !p.counts(prof, Flow{At: at, Unplaced: unplaced}) || !p.rules.Remembers() || killOnly && !p.keeps(e.cfg.PlaceOf(p.p, at)) {
 			continue
 		}
 		if device == "" && len(p.apps) > 0 && !slices.ContainsFunc(p.apps, func(r config.AppRule) bool { return r.Kind != config.AppDevice && r.Kind != config.AppGroup }) {

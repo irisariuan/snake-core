@@ -72,3 +72,57 @@ func TestHomeKnownAtOnce(t *testing.T) {
 		}
 	}
 }
+
+// A policy that a change of the network turns on counts as on until it is, and its
+// connections wait for its tunnel instead of going out.
+func TestHomeTurns(t *testing.T) {
+	c := config.Default()
+	c.Routers = []config.Router{{Key: "k", Name: "Home"}}
+	c.Tunnels = []config.Tunnel{{ID: "t", Type: config.TypeWireGuard, Enabled: true}}
+	c.Policies = []config.Policy{{ID: 1, Name: "p", Enabled: true, Action: config.ActionDirect, Domains: []string{"@rules 2.1", `on leave("Home") -> turn_on("VPN")`, `on join("Home") -> turn_off("VPN")`}},
+		{ID: 2, Name: "VPN", Tunnels: []string{"t"}, Domains: []string{"@rules 2.1", "a.example"}, KillSwitch: config.Ptr(false)}}
+	e := New(nil)
+	set := func(on bool) {
+		n := *c
+		n.Policies = append([]config.Policy{}, c.Policies...)
+		n.Policies[1].Enabled = on
+		e.Set(decide.New(&n, nil), nil)
+	}
+	out := func() bool {
+		r := e.planNow(decide.Flow{Names: []string{"a.example"}, Dst: netip.MustParseAddr("203.0.113.1"), Network: "tcp", Port: 443}, false)
+		return !r.v.Matched
+	}
+	set(false)
+	if turns, _ := e.HomeKnown("k", nil); len(turns) != 1 || turns[0].On || !out() {
+		t.Error("at home", turns)
+	}
+	e.LookingHome()
+	if r := e.planNow(decide.Flow{Names: []string{"a.example"}, Dst: netip.MustParseAddr("203.0.113.1"), Network: "tcp", Port: 443}, false); r.v.Policy != 2 || !r.waits() {
+		t.Errorf("it goes out while nobody knows: %+v", r)
+	}
+	turns, _ := e.HomeKnown("", nil)
+	if _, known := e.Placed(); known || len(turns) != 1 || !turns[0].On || out() {
+		t.Error("it goes out before the policy is on", turns)
+	}
+	if turns, _ := e.HomeKnown("", nil); len(turns) != 0 || out() {
+		t.Error("another look", turns)
+	}
+	set(true)
+	if _, known := e.Placed(); !known || out() {
+		t.Error("it is on")
+	}
+	set(false) // the person's own
+	if !out() {
+		t.Error("it is off")
+	}
+
+	// A start on the network where the device was changes nothing, on another it does.
+	for last, want := range map[string]int{"k": 0, "": 1} {
+		e := New(nil)
+		e.Set(decide.New(c, nil), nil)
+		e.SetLast(last)
+		if turns, _ := e.HomeKnown("k", nil); len(turns) != want {
+			t.Errorf("from %q: %v", last, turns)
+		}
+	}
+}

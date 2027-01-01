@@ -331,7 +331,7 @@ func (s *Switch) saveStopped(body []byte, cfg *config.Config, rev string, synced
 		was = config.Default()
 	}
 	if !synced {
-		if err := decide.RefuseClashes(cfg, was); err != nil {
+		if err := decide.RefuseSave(cfg, was); err != nil {
 			return "", http.StatusBadRequest, err
 		}
 	}

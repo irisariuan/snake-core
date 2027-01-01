@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	hiss "github.com/irisariuan/snake-hiss"
-	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
 // NotYet says what rules in version 2.1 say that Snake does not carry out yet: a rule
@@ -48,11 +47,6 @@ func notDone(set *hiss.Set) error {
 		}
 		if slices.ContainsFunc(r.Do, func(d *hiss.Do) bool { return d.After != nil && d.After.Name == "run" }) {
 			return wrong("then cannot stand behind run(...) yet")
-		}
-		if r.Trigger == "join" || r.Trigger == "leave" {
-			if len(ruleset.Turns(&hiss.Set{Rules: []*hiss.Rule{r}})) > 0 {
-				return wrong("a change of the network cannot turn policies on or off yet")
-			}
 		}
 	}
 	return nil

@@ -171,6 +171,8 @@ type policy struct {
 	// own is the policy's own switch, which counts while no profile
 	// runs (a profile has its own set: config.Config.On).
 	own bool
+	// may: a change of the network can turn it on (counts).
+	may bool
 	// exit is the exit (config.Policy.ExitIn) that p is with. exits: the
 	// policy has others in other profiles, each compiled as a policy of its
 	// own, and this one runs only where it has this one.
@@ -243,8 +245,9 @@ func newScopes(rules []config.AppSite, tagged map[string][]config.AppRule, asn A
 // Engine is a compiled configuration. It is immutable: build a new one
 // when the configuration or the ASN data changes.
 type Engine struct {
-	pols []policy
-	cfg  *config.Config
+	lifts map[string]bool // see Lifts
+	pols  []policy
+	cfg   *config.Config
 	// The saved routers' tunnels (for via) and names, by key.
 	routerTunnel, routerName map[string]string
 	// Device-wide encrypted DNS modes (config.BlockPolicy/Always/Never).
@@ -288,16 +291,28 @@ func New(c *config.Config, asn ASNPrefixes) *Engine { return NewCompiled(c, asn,
 // a while on a router. rules returns those of a policy, by its id, which then
 // count in place of its rules and lists in c; nil: compile these.
 func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *ruleset.Rules) *Engine {
-	e := &Engine{dot: c.BlockDoT, doh: c.BlockDoH, canary: c.CanaryOn(), dns: c.DNSLists.Matcher(), routerTunnel: map[string]string{}, routerName: map[string]string{}}
+	e := &Engine{dot: c.BlockDoT, doh: c.BlockDoH, canary: c.CanaryOn(), dns: c.DNSLists.Matcher(), routerTunnel: map[string]string{}, routerName: map[string]string{}, lifts: map[string]bool{}}
 	e.doHNames = e.doh == config.BlockAlways
 	e.cfg = c
 	for _, r := range c.Routers {
 		e.routerTunnel[r.Key] = r.Tunnel
 		e.routerName[r.Key] = r.Name
 	}
+	lifted := c.SwitchedOn()
 	for _, p := range c.Policies {
+		may := lifted[p.ID] && c.FolderOn(p)
 		if !c.MayRun(p) {
-			continue
+			if !may {
+				continue
+			}
+			for _, w := range c.Ways(p) {
+				for _, id := range w.Tunnels {
+					e.lifts[id] = true
+				}
+				if pl := c.PlaceOf(w, ""); pl.Action == config.ActionVia && e.routerTunnel[pl.Via] != "" {
+					e.lifts[e.routerTunnel[pl.Via]] = true
+				}
+			}
 		}
 		own := p.Enabled
 		if p.TakesNothing() && sitelist.Says(c.LinesInUse(p)) {
@@ -305,7 +320,7 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 		}
 		exits, ways := c.ExitsOn(p), c.Ways(p)
 		p = ways[0]
-		pol := policy{p: p, own: own, exit: exits[0], e: e}
+		pol := policy{p: p, own: own, may: may, exit: exits[0], e: e}
 		limited := false
 		tagged := map[string][]config.AppRule{}
 		for _, a := range p.Apps {
@@ -354,6 +369,11 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 			pol.known = config.HissApps(pol.rules.Set())
 			for _, n := range e.networks(pol.rules.Set()) {
 				e.Unsupported = append(e.Unsupported, p.Name+": network("+strconv.Quote(n)+"): no saved router has this name, and other networks are not known yet. What it blocks is blocked on all of them")
+			}
+			for _, s := range pol.rules.Switches() {
+				if err := c.BadSwitch(p, s, ""); err != nil {
+					e.Unsupported = append(e.Unsupported, p.Name+": "+err.Error())
+				}
 			}
 			for _, n := range ruleset.Turns(pol.rules.Set()) {
 				if _, k := c.PolicyNamed(n); k == 0 {
@@ -572,7 +592,7 @@ func (e *Engine) walk(f Flow, wide *string, y *asked) Verdict {
 	var blocked *Verdict
 	for i := range e.pols {
 		p := &e.pols[i]
-		if !p.runs(prof) {
+		if !p.counts(prof, f) {
 			continue
 		}
 		if f.As != 0 && (f.As != p.p.ID || !config.On(p.p.Leak.WebRTC)) {
@@ -857,7 +877,7 @@ func (e *Engine) RefusesLookup(f Flow) (Verdict, bool) {
 	prof, _ := e.cfg.ProfileAt(f.At)
 	for i := range e.pols {
 		p := &e.pols[i]
-		if !p.runs(prof) {
+		if !p.counts(prof, f) {
 			continue
 		}
 		pl := e.cfg.PlaceOf(p.p, f.At)
@@ -910,7 +930,7 @@ func (e *Engine) ReverseWays(f Flow) []Verdict {
 	prof, _ := e.cfg.ProfileAt(f.At)
 	for i := range e.pols {
 		p := &e.pols[i]
-		if !p.runs(prof) {
+		if !p.counts(prof, f) {
 			continue
 		}
 		var buf [4]*ruleset.Rules
@@ -943,7 +963,7 @@ func (e *Engine) chooser(f Flow, rule string) (*policy, bool) {
 	prof, _ := e.cfg.ProfileAt(f.At)
 	for i := range e.pols {
 		p := &e.pols[i]
-		if !p.runs(prof) {
+		if !p.counts(prof, f) {
 			continue
 		}
 		var buf [4]*ruleset.Rules
