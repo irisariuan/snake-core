@@ -2,6 +2,9 @@ package config
 
 import (
 	"maps"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -223,6 +226,110 @@ func TestTabAsksNetwork(t *testing.T) {
 	for _, p := range []Policy{{MITM: tab}, {MITMHeld: true, MITMAgreed: &MITMAgreed{Lines: tab}}} {
 		if !inHiss(p).asksNetwork() {
 			t.Errorf("%+v", p)
+		}
+	}
+}
+
+// Rules that an older Snake took and this one finds a mistake in do not keep the
+// settings from being used or changed. Only what is new has to be right.
+func TestKeepsRefusedHiss(t *testing.T) {
+	bad := []string{"@rules 2", "a.example -> dorp"}
+	for name, c := range map[string]*Config{
+		"rules": inHiss(Policy{Domains: bad}),
+		"tab":   inHiss(Policy{Domains: []string{"@rules 2", "a.example"}, MITM: bad}),
+		"list":  inHiss(Policy{Domains: []string{"@rules 2", "a.example"}}, RuleList{Name: "l", Domains: bad}),
+	} {
+		if c.Validate() == nil {
+			t.Errorf("%s: a new mistake is taken", name)
+		}
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := c.Save(path); err != nil {
+			t.Fatal(err)
+		}
+		was, err := Load(path)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		p := was.Policies[0]
+		if got := [][]string{p.Domains, p.MITM}; !slices.Equal(got[0], c.Policies[0].Domains) || !slices.Equal(got[1], c.Policies[0].MITM) {
+			t.Errorf("%s: became %q", name, got)
+		}
+		now, _ := Load(path)
+		now.Policies[0].Enabled = false
+		if err := now.ValidateAfter(was); err != nil {
+			t.Errorf("%s: cannot be turned off: %v", name, err)
+		}
+		for _, lines := range []*[]string{&now.Policies[0].Domains, &now.Policies[0].MITM} {
+			if len(*lines) > 0 {
+				*lines = append(slices.Clone(*lines), "b.example -> dorp")
+			}
+		}
+		if now.ValidateAfter(was) == nil {
+			t.Errorf("%s: another mistake is taken", name)
+		}
+	}
+	// Other mistakes still count.
+	c := inHiss(Policy{Domains: bad, Lists: []string{"gone"}})
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Error("no JSON")
+	}
+	if err := c.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Error("a list that does not exist")
+	}
+}
+
+// Each text is judged by itself: one is corrected while another stays wrong, and what
+// was right in one place can be wrong in another.
+func TestKeepsRefusedHissEach(t *testing.T) {
+	good, bad, bad2 := []string{"@rules 2", "a.example"}, []string{"@rules 2", "a.example -> dorp"}, []string{"@rules 2", "b.example -> dorp"}
+	l := func(name string, lines []string) RuleList { return RuleList{Name: name, Domains: lines} }
+	for name, x := range map[string]struct {
+		was, now *Config
+		ok       bool
+	}{
+		"one of two lists":          {inHiss(Policy{Domains: good}, l("a", bad), l("b", bad2)), inHiss(Policy{Domains: good}, l("a", []string{"@rules 2", "c.example"}), l("b", bad2)), true},
+		"the policy, not its list":  {inHiss(Policy{Domains: bad}, l("a", bad2)), inHiss(Policy{Domains: []string{"@rules 2", "c.example"}}, l("a", bad2)), true},
+		"the list, not the policy":  {inHiss(Policy{Domains: bad}, l("a", bad2)), inHiss(Policy{Domains: bad}, l("a", []string{"@rules 2", "c.example"})), true},
+		"good rules, a broken list": {inHiss(Policy{Domains: good}, l("a", bad2)), inHiss(Policy{Domains: []string{"@rules 2", "c.example"}}, l("a", bad2)), true},
+		"the list is gone":          {inHiss(Policy{Domains: bad}, l("a", good)), inHiss(Policy{Domains: bad}), true},
+		"another list breaks":       {inHiss(Policy{Domains: good}, l("a", bad), l("b", good)), inHiss(Policy{Domains: good}, l("a", bad), l("b", bad2)), false},
+		"from a list to the tab":    {inHiss(Policy{Domains: good}, l("a", bad)), inHiss(Policy{Domains: good, MITM: bad}), false},
+		"rules that contradict": {inHiss(Policy{Domains: good}, l("a", []string{"@rules 2", "var x = 1"})),
+			inHiss(Policy{Domains: []string{"@rules 2", "var x = 1", "a.example"}}, l("a", []string{"@rules 2", "var x = 1"})), false},
+	} {
+		if err := x.now.ValidateAfter(x.was); (err == nil) != x.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Lines that wait for a yes, when nothing was agreed to before or Hiss refuses that.
+func TestHeldInHiss(t *testing.T) {
+	for _, a := range []*MITMAgreed{nil, {Lines: []string{"@rules 2", "a.example -> dorp"}}} {
+		c := inHiss(Policy{MITM: []string{"@rules 2", "a.example"}, MITMHeld: true, MITMAgreed: a})
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := c.Save(path); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := c.LinesInUse(c.Policies[0]); got != nil {
+			t.Error(got)
+		}
+		for _, x := range c.Intercepts() {
+			if x.Hiss != "" {
+				t.Error(x)
+			}
 		}
 	}
 }

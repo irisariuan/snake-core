@@ -342,6 +342,9 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 		default:
 			pol.rules = ruleset.Compile("", domains, asns, cidrs, asn)
 		}
+		if err := config.TabMistake(p.MITM); err != nil && !p.MITMHeld {
+			e.Unsupported = append(e.Unsupported, p.Name+": its MITM tab has a mistake, so it opens no site: "+err.Error())
+		}
 		if pol.rules.Hiss() {
 			pol.known = config.HissApps(pol.rules.Set())
 			for _, n := range e.networks(pol.rules.Set()) {

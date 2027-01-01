@@ -326,7 +326,7 @@ func (s *Switch) saveStopped(body []byte, cfg *config.Config, rev string) (made 
 		cfg.KeepExits(was)
 		cfg.KeepOnlyHere(was)
 	}
-	if err := check(cfg, nil, s.logf); err != nil {
+	if err := check(cfg, s.path, nil, s.logf); err != nil {
 		return "", refusedCode(err), err
 	}
 	if err := cfg.Save(s.path); err != nil {

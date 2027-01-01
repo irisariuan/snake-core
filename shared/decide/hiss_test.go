@@ -188,6 +188,10 @@ func TestHissMistake(t *testing.T) {
 	if len(e.Unsupported) != 1 || !strings.Contains(e.Unsupported[0], "mistake") {
 		t.Error(e.Unsupported)
 	}
+	c.Policies[0].Domains, c.Policies[0].MITM = []string{"@rules 2", "a.example"}, []string{"@rules 2", "a.example -> dorp"}
+	if e := New(c, nil); len(e.Unsupported) != 1 || !strings.Contains(e.Unsupported[0], "opens no site") {
+		t.Error(e.Unsupported)
+	}
 }
 
 // The times of all policies are taken in order, and for one moment on wins.
