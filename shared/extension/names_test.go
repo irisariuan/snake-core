@@ -267,7 +267,9 @@ function f() { start("done"); return true }`
 
 func TestTestingNames(t *testing.T) {
 	code := `// @function over(minutes: number = 60, from: time? = none, long: duration = 1m): text
+// @function most(minutes: number? = 60): boolean
 // @trigger done(subject: text)
+function most(c, minutes) { return minutes === null }
 function over(c, minutes, from, long) { return [c.port, minutes, from, long].join() }
 function connection(c) { start("done", c.names[0]) }`
 	r := NewHost(NewLocal(patient), roomy, nil).Test(code, `
@@ -279,6 +281,7 @@ test("calls", (x) => {
   throws(() => x.call("over", {}, "5"), "minutes cannot be this");
   throws(() => x.call("over", {}, 1, null, 1, 1), "takes 3 values");
   throws(() => x.call("connection"), "does not declare");
+  equal(x.call("most", {}, null), true);
 });
 test("starts", (x) => {
   x.connection({ names: ["maths"] });
@@ -286,8 +289,13 @@ test("starts", (x) => {
   x.close("trigger done");
   x.connection({ names: ["art"] });
   equal(x.started.length, 1);
+});
+test("says why one does not start", (x) => {
+  x.connection({ names: ["a\nb"] });
+  equal(x.started, []);
+  ok(x.log.some((l) => l.includes("a trigger was not started")), x.log.join());
 });`)
-	if r.Err != nil || len(r.Tests) != 2 || !r.Tests[0].Passed || !r.Tests[1].Passed {
+	if r.Err != nil || len(r.Tests) != 3 || !r.Tests[0].Passed || !r.Tests[1].Passed || !r.Tests[2].Passed {
 		t.Errorf("%+v", r)
 	}
 }

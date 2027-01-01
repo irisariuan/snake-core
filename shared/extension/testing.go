@@ -370,7 +370,7 @@ func (b *bench) ask(q question) (reply, error) {
 		*s = one
 	}
 	r := (*s).ask(q)
-	b.write(r.Log, true)
+	b.write(append(r.Log, r.Lost.texts()...), true)
 	if r.Err != nil {
 		if k := r.Err.Kind; k != Code && k != Answer && k != NoFunction {
 			(*s).close()
@@ -614,7 +614,7 @@ func (b *bench) declared(name, of, args string) (any, error) {
 // testGiven is forScript the other way round.
 func testGiven(p hiss.DeclaredParam, raw any) (out Given, ok bool) {
 	if raw == nil {
-		return nil, p.Default == nil && (p.Left || p.Type.None)
+		return nil, p.Type.None || p.Type.Left // as callQuestion
 	}
 	v := hiss.Value{Kind: p.Kind}
 	switch x := raw.(type) {

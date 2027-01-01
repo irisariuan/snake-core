@@ -328,13 +328,21 @@ func (h *Host) started(name string, r reply, watches bool) (out []Start) {
 		}
 		out = append(out, s)
 	}
-	for _, why := range whyLost {
-		if lost&^k.unstarted&why.lost != 0 { // each once in a minute
-			k.write(Line{Time: h.now(), Text: why.text, Problem: true})
-		}
+	for _, text := range (lost &^ k.unstarted).texts() { // each once in a minute
+		k.write(Line{Time: h.now(), Text: text, Problem: true})
 	}
 	k.unstarted |= lost
 	return out
+}
+
+// texts is what the log says of it.
+func (l lost) texts() (all []string) {
+	for _, why := range whyLost {
+		if l&why.lost != 0 {
+			all = append(all, why.text)
+		}
+	}
+	return all
 }
 
 func startable(text string) bool {

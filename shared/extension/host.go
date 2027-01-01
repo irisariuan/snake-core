@@ -455,7 +455,9 @@ func (h *Host) try(code string, q question) reply {
 	if err := tooLarge(q); err != nil {
 		return reply{Err: err}
 	}
-	return h.once(code, q)
+	r := h.once(code, q)
+	r.Log = append(r.Log, r.Lost.texts()...)
+	return r
 }
 
 // once asks code that is not in use. What is too long for any script does not
