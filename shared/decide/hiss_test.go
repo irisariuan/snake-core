@@ -269,7 +269,7 @@ func TestClashes(t *testing.T) {
 		t.Error(err)
 	}
 	for _, x := range [][2]string{
-		{"@rules 2.1\na.example -> redirect(x.example) prioritize(1)", "@rules 2.1\na.example -> redirect(y.example)"},
+		{"@rules 2.1\na.example -> redirect(x.example), prioritize(1)", "@rules 2.1\na.example -> redirect(y.example)"},
 		{"@rules 2.1\na.example -> drop", "@rules 2.1\na.example -> redirect(y.example)"},
 		{"@rules 2\na.example -> redirect(x.example)", "@rules 2\na.example -> redirect(y.example)"},
 	} {

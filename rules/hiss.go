@@ -139,6 +139,11 @@ func checkHiss(text string, o Options) Result {
 		d, errs = ruleset.CompileHissWith([]string{text}, nil, o.Names)
 		set = d.Set()
 	}
+	if len(errs) == 0 {
+		if err := config.NotYet(text, set, place); err != nil {
+			errs = []error{err}
+		}
+	}
 	// What is wrong with names of extensions keeps no rule from being used when it comes
 	// from elsewhere, so only the editor says so.
 	for _, err := range slices.Concat(errs, set.OnSave) {
@@ -254,8 +259,7 @@ type Upgraded struct {
 // Upgrade writes rules in version 2 in version 2.1 with the same meaning.
 func Upgrade(policy, tab string) (Upgraded, error) {
 	for _, text := range []string{policy, tab} {
-		first, _, _ := strings.Cut(strings.TrimSpace(strings.TrimPrefix(text, "\ufeff")), "\n")
-		if first != "" && !slices.Equal(strings.Fields(first), []string{"@rules", "2"}) {
+		if strings.TrimSpace(text) != "" && (!config.IsHiss(strings.Split(text, "\n")) || config.IsNewer(text)) {
 			return Upgraded{}, errors.New("these rules are not in version 2")
 		}
 	}

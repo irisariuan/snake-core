@@ -18,6 +18,7 @@ import (
 	"github.com/irisariuan/snake-core/router"
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/control"
+	"github.com/irisariuan/snake-core/shared/decide"
 	"github.com/irisariuan/snake-core/shared/extension/keep"
 )
 
@@ -307,8 +308,8 @@ func (s *Switch) status() Status {
 
 // saveStopped saves cfg, which an app sent as body, while nothing is routed. It
 // returns the answer's code for an error. rev, if there is one, is what the change
-// was made from; made is what the save made of it, while there is one.
-func (s *Switch) saveStopped(body []byte, cfg *config.Config, rev string) (made string, code int, _ error) {
+// was made from, synced that a sync made it; made is what the save made of it, while there is one.
+func (s *Switch) saveStopped(body []byte, cfg *config.Config, rev string, synced bool) (made string, code int, _ error) {
 	settingsMu.Lock()
 	defer settingsMu.Unlock()
 	if rev != "" {
@@ -320,11 +321,19 @@ func (s *Switch) saveStopped(body []byte, cfg *config.Config, rev string) (made 
 			return "", http.StatusConflict, errConfigChanged
 		}
 	}
-	if was, err := config.Load(s.path); err == nil {
+	was, err := config.Load(s.path)
+	if err == nil {
 		keepMITM(body, was, cfg, false)
 		keepExtensions(body, was, cfg)
 		cfg.KeepExits(was)
 		cfg.KeepOnlyHere(was)
+	} else {
+		was = config.Default()
+	}
+	if !synced {
+		if err := decide.RefuseClashes(cfg, was); err != nil {
+			return "", http.StatusBadRequest, err
+		}
 	}
 	if err := check(cfg, s.path, nil, s.logf); err != nil {
 		return "", refusedCode(err), err
@@ -421,7 +430,7 @@ func (s *Switch) Handler() http.Handler {
 				fail(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			made, code, err := s.saveStopped(body, cfg, rev)
+			made, code, err := s.saveStopped(body, cfg, rev, r.URL.Query().Get("synced") != "")
 			if err != nil {
 				fail(w, code, err.Error())
 				return

@@ -62,7 +62,7 @@ func RefuseClashes(c, was *config.Config) error {
 		}
 		list, much := d.Set().Clashes()
 		if len(list) > 0 {
-			return fmt.Errorf("policy %q and its rule lists: %q and %q can be for the same connection and say different things. Give one of them prioritize(...), or take one of them out", p.Name, rule(list[0].One), rule(list[0].Other))
+			return fmt.Errorf("policy %q and its rule lists: %q and %q can be for the same connection and say different things. Take one of them out, or write a line with prioritize(...) for it in the rules of the policy: in a list it counts only among the lines of that list", p.Name, rule(list[0].One), rule(list[0].Other))
 		}
 		if much != nil {
 			return fmt.Errorf("policy %q and its rule lists: %q is for too much to compare it with the other rules. Write it shorter, or use fewer rule lists", p.Name, rule(much))

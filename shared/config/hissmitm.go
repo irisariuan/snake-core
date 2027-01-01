@@ -39,6 +39,9 @@ func tabLines(lines []string) ([]string, error) {
 		}
 		return nil, errs[0]
 	}
+	if err := NotYet(hissText(lines), d.Set(), hiss.Interception); err != nil {
+		return nil, err
+	}
 	return lines, CheckHissApps(d.Set())
 }
 

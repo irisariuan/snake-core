@@ -156,6 +156,11 @@ func TabMistake(lines []string) error {
 // checkHissText checks rules in Hiss by themselves.
 func checkHissText(text string) error {
 	d, errs := ruleset.CompileHiss(text, nil)
+	if len(errs) == 0 {
+		if err := NotYet(text, d.Set(), hiss.Connections); err != nil {
+			errs = []error{err}
+		}
+	}
 	if len(errs) > 0 {
 		var e *hiss.Error
 		if errors.As(errs[0], &e) {

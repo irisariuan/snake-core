@@ -1,0 +1,55 @@
+package config
+
+import (
+	"strings"
+	"testing"
+
+	hiss "github.com/irisariuan/snake-hiss"
+	"github.com/irisariuan/snake-hiss/interception"
+	"github.com/irisariuan/snake-hiss/ruleset"
+)
+
+// What version 2.1 can say and Snake does not do is refused, and keeps no settings from
+// being used that have it already.
+func TestNotYet(t *testing.T) {
+	for _, x := range []struct {
+		tab  bool
+		text string
+		not  string
+	}{
+		{false, "a.example -> redirect(x.example, port: 8443)", "redirect"},
+		{false, "a.example -> redirect(x.example else y.example)", "redirect"},
+		{false, "on join(\"Home\") -> turn_off(\"X\")", "network"},
+		{false, "on join(\"Home\") -> set($v, 1)\nvar v = 0", ""},
+		{false, "a.example\n@place mitm {\n  a.example -> drop\n}", "MITM tab"},
+		{false, "a.example -> redirect(x.example)\non time(22:00) -> turn_on(\"X\")", ""},
+		{true, "a.example -> record", "@place mitm"},
+		{true, "a.example", "@place mitm"},
+		{true, "@place mitm\nexample.com -> run(\"Kids\", in: request) then set($v, 1)\nvar v = 0", "run"},
+		{true, "@place mitm\nexample.com -> run(\"Kids\", in: request), record", ""},
+		{true, "@place mitm\nexample.com -> drop", ""},
+	} {
+		text := "@rules 2.1\n" + x.text
+		lines := strings.Split(text, "\n")
+		c := Default()
+		c.Policies = []Policy{{ID: 1, Name: "p", Action: ActionDirect, Domains: lines}}
+		if x.tab {
+			c.Policies[0].Domains, c.Policies[0].MITM = []string{"@rules 2.1"}, lines
+			if _, errs := interception.Compile(text, nil); len(errs) > 0 {
+				t.Errorf("%s: %v", x.text, errs)
+			}
+		} else if _, errs := ruleset.CompileHiss(text, nil); len(errs) > 0 {
+			t.Errorf("%s: %v", x.text, errs)
+		}
+		err := c.Validate()
+		if (err != nil) != (x.not != "") || err != nil && !strings.Contains(err.Error(), x.not) {
+			t.Errorf("%s: %v", x.text, err)
+		}
+		if err := c.ValidateAfter(c); err != nil {
+			t.Errorf("%s: saved already: %v", x.text, err)
+		}
+	}
+	if err := NotYet("@rules 2\na.example", &hiss.Set{}, hiss.Connections); err != nil {
+		t.Error(err)
+	}
+}
