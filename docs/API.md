@@ -29,7 +29,7 @@ Calls marked **C** are also open to a paired device that manages this computer
 | `POST /v1/pause` | C | Lets everything go directly: `{"minutes": N}`, 0 until resumed |
 | `POST /v1/resume` | C | Ends the pause |
 | `GET /v1/config` | C | The settings, with their `revision`. While routing is stopped there is one only if this device syncs its policies (see below), as they may change then too |
-| `PUT /v1/config` | C | Replaces all settings. With `?revision=` it answers 409 if they changed since. See "What is only on this device" |
+| `PUT /v1/config` | C | Replaces all settings. With `?revision=` it answers 409 if they changed since. Rules of a policy and its lists that contradict each other (version 2.1) are refused; with `?synced=1`, for what an app puts together from several devices, they are taken, and what both are for is blocked (`against` in a record's `verdict`). See "What is only on this device" |
 | `GET /v1/policies` | C | The policies' switches |
 | `POST /v1/policies/{id}` | C | Switches one |
 | `POST /v1/tunnels/{id}/restart` | C | Restarts a tunnel |
@@ -68,6 +68,7 @@ marked thing or rule under a new name gets the mark too. To remove a mark, send
 | `POST /v1/rules/format` | C | Rules in version 2 in the usual form |
 | `POST /v1/colours` | C | Colors for code in an editor. `type` is its content type: JavaScript, JSON, HTML, XML or CSS. Nothing is saved |
 | `POST /v1/rules/convert` | C | Rules of version 1 in version 2, with notes on what differs. `lists` says that the policy uses rule lists. Nothing is saved |
+| `POST /v1/rules/upgrade` | C | Rules of version 2 (`text`: of a policy, `tab`: of its MITM tab) as one text in version 2.1 with the same meaning, with notes on what differs. Nothing is saved. With a `tab` the text is not for a policy yet, as its rules and its MITM tab are still two texts |
 | `POST /v1/lists/read`, `POST /v1/lists/text` | C | Reads a rule list from text, and writes one |
 
 ## Router

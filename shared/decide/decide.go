@@ -112,7 +112,12 @@ type Verdict struct {
 	// Rule is the rule that matched: a domain rule, "cidr:..", "asn:..",
 	// or "app" when the policy takes the whole app and RuleAll when it
 	// takes all traffic.
-	Rule    string `json:"rule,omitempty"`
+	Rule string `json:"rule,omitempty"`
+	// Against is a rule that says something else than Rule, where nothing tells which
+	// counts, so it is blocked: one of them is from a rule list. Such rules are refused
+	// when a person saves them (RefuseClashes), but not what a sync or a list that
+	// changes by itself makes of them.
+	Against string `json:"against,omitempty"`
 	Matched bool   `json:"matched"` // false: no policy matched, the flow goes out directly
 	// Unanswered is the first extension: rule whose extension failed and could
 	// have changed the way ("": none), or a rule in Hiss that asks something that
@@ -607,6 +612,7 @@ func (e *Engine) walk(f Flow, wide *string, y *asked) Verdict {
 		if f.Lookup && (r.What == ruleset.Drop || r.What == ruleset.Route && pl.Action == config.ActionBlock) {
 			if blocked == nil {
 				v := e.verdict(p, f, config.Place{Action: config.ActionBlock}, r.Rule)
+				v.Against = r.Against
 				if r.What == ruleset.Drop {
 					v.Pretend = match.Pretends(r.DropType, v.Pretend)
 				}
@@ -622,6 +628,7 @@ func (e *Engine) walk(f Flow, wide *string, y *asked) Verdict {
 		switch r.What {
 		case ruleset.Drop:
 			v := e.verdict(p, f, config.Place{Action: config.ActionBlock}, r.Rule)
+			v.Against = r.Against
 			v.Pretend = match.Pretends(r.DropType, v.Pretend)
 			return v
 		case ruleset.Route:

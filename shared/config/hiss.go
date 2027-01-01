@@ -11,6 +11,7 @@ import (
 
 	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/convert"
+	"github.com/irisariuan/snake-hiss/interception"
 	"github.com/irisariuan/snake-hiss/match"
 	"github.com/irisariuan/snake-hiss/ruleset"
 )
@@ -149,6 +150,14 @@ func TabMistake(lines []string) error {
 	if !IsHiss(lines) {
 		return nil
 	}
+	if d, errs := interception.Compile(hissText(lines), nil); len(errs) == 0 {
+		if len(d.Set().Rules) == 0 {
+			if err := elsewhere(hissText(lines), hiss.Interception); err != nil {
+				return err
+			}
+		}
+		return CheckHissApps(d.Set()) // what else NotYet tells of stops no other rule
+	}
 	_, err := tabLines(lines)
 	return err
 }
@@ -156,6 +165,11 @@ func TabMistake(lines []string) error {
 // checkHissText checks rules in Hiss by themselves.
 func checkHissText(text string) error {
 	d, errs := ruleset.CompileHiss(text, nil)
+	if len(errs) == 0 {
+		if err := NotYet(text, d.Set(), hiss.Connections); err != nil {
+			errs = []error{err}
+		}
+	}
 	if len(errs) > 0 {
 		var e *hiss.Error
 		if errors.As(errs[0], &e) {
@@ -227,7 +241,7 @@ func (c *Config) checkHiss(p Policy, had hadText) error {
 	_, errs := ruleset.CompileHissAll(texts, nil)
 	if err = errors.Join(errs...); !inRules(err) {
 		return err
-	} else if had(hadAll, c.hissRules(p)) {
+	} else if had(hadAll, c.HissRules(p)) {
 		return nil
 	}
 	for _, n := range p.Lists {

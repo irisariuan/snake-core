@@ -139,6 +139,11 @@ func checkHiss(text string, o Options) Result {
 		d, errs = ruleset.CompileHissWith([]string{text}, nil, o.Names)
 		set = d.Set()
 	}
+	if len(errs) == 0 {
+		if err := config.NotYet(text, set, place); err != nil {
+			errs = []error{err}
+		}
+	}
 	// What is wrong with names of extensions keeps no rule from being used when it comes
 	// from elsewhere, so only the editor says so.
 	for _, err := range slices.Concat(errs, set.OnSave) {
@@ -184,6 +189,9 @@ func checkHiss(text string, o Options) Result {
 				tell(r.Pos, r.End, "this device cannot tell which app connects: app(...) is never true here", true)
 			}
 		})
+	}
+	for _, n := range set.Notes(text) {
+		tell(min(n.Pos, len(text)), min(n.End, len(text)), n.Text, true)
 	}
 	if o.Cursor >= 0 {
 		res.Completion = hiss.Complete(text, bytesAt(text, o.Cursor), place,
@@ -236,6 +244,34 @@ type ConvertedNote struct {
 	Rule string `json:"rule"` // as it was
 	Text string `json:"text"`
 	Lost bool   `json:"lost,omitempty"`
+}
+
+// Upgraded are the rules of a policy and its MITM tab, both in version 2, as one text in
+// version 2.1.
+type Upgraded struct {
+	Text  string          `json:"text"`
+	Notes []ConvertedNote `json:"notes"`
+	// Lost is how many rules do not mean the same any more. Never to be used without the
+	// person's yes.
+	Lost int `json:"lost"`
+}
+
+// Upgrade writes rules in version 2 in version 2.1 with the same meaning.
+func Upgrade(policy, tab string) (Upgraded, error) {
+	for _, text := range []string{policy, tab} {
+		if strings.TrimSpace(text) != "" && (!config.IsHiss(strings.Split(text, "\n")) || config.IsNewer(text)) {
+			return Upgraded{}, errors.New("these rules are not in version 2")
+		}
+	}
+	r := hiss.Upgrade(policy, tab)
+	out := Upgraded{Text: r.Text, Notes: make([]ConvertedNote, 0, len(r.Notes))}
+	for _, n := range r.Notes {
+		if n.Lost {
+			out.Lost++
+		}
+		out.Notes = append(out.Notes, ConvertedNote{Rule: n.Rule, Text: n.Text, Lost: n.Lost})
+	}
+	return out, nil
 }
 
 // ToConvert is what Convert writes in version 2.
