@@ -187,6 +187,12 @@ func TestRedirectElseAll(t *testing.T) {
 		r, d = elseRig(t, "old.example -> redirect(two.example else second.example)")
 		r.w.dns["two.example"] = []string{"192.0.2.81", "192.0.2.82"}
 		r.lookup(t, "old.example")
+		r.e.led = ledCache{}
+		n := len(asked(r))
+		want("the address of the lookup", r, "192.0.2.81:80", "tokyo:192.0.2.81:80")
+		if all := asked(r); len(all) != n {
+			t.Errorf("looked up once more: %v", all[n:])
+		}
 		d.dead["192.0.2.81:80"] = silent
 		want("the other address of the place", r, "192.0.2.81:80", "tokyo:192.0.2.82:80")
 		want("it is not left out", r, "192.0.2.82:80", "tokyo:192.0.2.82:80")

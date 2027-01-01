@@ -444,20 +444,25 @@ func (e *Engine) dialOne(ctx context.Context, f decide.Flow, r *route, v decide.
 	tries := 0
 	next = true
 	var failed error
+	if given.IsValid() {
+		types = append([]dnsmessage.Type{0}, types...) // first without a lookup
+	}
 	for _, typ := range types {
-		if given.IsValid() && !others && given.Is4() != (typ == dnsmessage.TypeA) {
+		var found answer
+		var asked Record
+		var err error
+		switch {
+		case typ == 0:
+			found.addrs = []netip.Addr{given}
+		case given.IsValid() && !others:
 			continue
-		}
-		found, asked, err := answer{addrs: []netip.Addr{given}}, Record{}, error(nil)
-		if !given.IsValid() || others {
+		default:
 			found, asked, err = e.ledAddrs(ctx, f, v, server, typ)
-		}
-		if given.IsValid() && others && given.Is4() == (typ == dnsmessage.TypeA) {
-			found.addrs, err = append([]netip.Addr{given}, slices.DeleteFunc(slices.Clone(found.addrs), func(a netip.Addr) bool { return a == given })...), nil
 		}
 		if err != nil {
 			failed = cmpErr(failed, fmt.Errorf("%s could not be looked up: %w", v.Redirect, err))
-			next = next && errors.Is(err, errNoAnswer)
+			// At the address that it had for the name it was tried already.
+			next = next && (given.IsValid() || errors.Is(err, errNoAnswer))
 			if asked.Error == errNobody {
 				break // nor for the other family
 			}
@@ -467,6 +472,9 @@ func (e *Engine) dialOne(ctx context.Context, f decide.Flow, r *route, v decide.
 		// The one the program was given for the name, if it was.
 		if i := slices.Index(addrs, dst.Addr().Unmap()); i > 0 {
 			addrs = slices.Concat(addrs[i:], addrs[:i])
+		}
+		if typ != 0 && given.IsValid() {
+			addrs = slices.DeleteFunc(slices.Clone(addrs), func(a netip.Addr) bool { return a == given })
 		}
 		for i, a := range addrs {
 			if tries++; tries > ledTries || tries > 1 && ctx.Err() != nil {
@@ -497,6 +505,9 @@ func (e *Engine) dialOne(ctx context.Context, f decide.Flow, r *route, v decide.
 			}
 			if short {
 				left := min(len(addrs)-i, ledTries-tries+1)
+				if typ == 0 {
+					left = 2 // it may have others
+				}
 				way.each = max(patience/time.Duration(left), ledPatience/ledPart)
 				cancel()
 				dctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), way.each*ways)
