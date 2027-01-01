@@ -12,6 +12,14 @@ import (
 // that is taken and does nothing would be worse than one that is refused. set is what
 // text was compiled to, for the place where it stands.
 func NotYet(text string, set *hiss.Set, place *hiss.Place) error {
+	if err := elsewhere(text, place); err != nil {
+		return err
+	}
+	return notDone(set)
+}
+
+// elsewhere says that rules stand where they are not read.
+func elsewhere(text string, place *hiss.Place) error {
 	if !IsNewer(text) {
 		return nil
 	}
@@ -23,9 +31,14 @@ func NotYet(text string, set *hiss.Set, place *hiss.Place) error {
 		if other, errs := hiss.Compile(text, hiss.Connections); len(other.Rules)+len(errs) > 0 {
 			return all("in the MITM tab, version 2.1 needs the line @place mitm below @rules 2.1, and no other rules")
 		}
-	} else if other, _ := hiss.Compile(text, hiss.Interception); len(other.Rules) > 0 {
+	} else if other, errs := hiss.Compile(text, hiss.Interception); len(other.Rules)+len(errs) > 0 {
 		return all("rules for the MITM tab cannot stand among a policy's other rules yet: write them in the MITM tab")
 	}
+	return nil
+}
+
+// notDone is NotYet for a text of which all rules are for the place where they stand.
+func notDone(set *hiss.Set) error {
 	for _, r := range set.Rules {
 		wrong := func(what string) error { return &hiss.Error{Pos: r.Pos, End: r.End, Text: what} }
 		if d := r.Does("redirect"); d != nil {

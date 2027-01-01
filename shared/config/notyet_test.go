@@ -22,6 +22,7 @@ func TestNotYet(t *testing.T) {
 		{false, "on join(\"Home\") -> turn_off(\"X\")", "network"},
 		{false, "on join(\"Home\") -> set($v, 1)\nvar v = 0", ""},
 		{false, "a.example\n@place mitm {\n  a.example -> drop\n}", "MITM tab"},
+		{false, "a.example\n@place mitm {\n  a.example -> dropp\n}", "MITM tab"},
 		{false, "a.example -> redirect(x.example)\non time(22:00) -> turn_on(\"X\")", ""},
 		{true, "a.example -> record", "@place mitm"},
 		{true, "a.example", "@place mitm"},
@@ -44,6 +45,9 @@ func TestNotYet(t *testing.T) {
 		err := c.Validate()
 		if (err != nil) != (x.not != "") || err != nil && !strings.Contains(err.Error(), x.not) {
 			t.Errorf("%s: %v", x.text, err)
+		}
+		if err := TabMistake(c.Policies[0].MITM); x.tab && (err != nil) != (x.not == "@place mitm") {
+			t.Errorf("%s: as a mistake: %v", x.text, err)
 		}
 		if err := c.ValidateAfter(c); err != nil {
 			t.Errorf("%s: saved already: %v", x.text, err)

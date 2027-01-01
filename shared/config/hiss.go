@@ -11,6 +11,7 @@ import (
 
 	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/convert"
+	"github.com/irisariuan/snake-hiss/interception"
 	"github.com/irisariuan/snake-hiss/match"
 	"github.com/irisariuan/snake-hiss/ruleset"
 )
@@ -148,6 +149,12 @@ func inRules(err error) bool {
 func TabMistake(lines []string) error {
 	if !IsHiss(lines) {
 		return nil
+	}
+	if d, errs := interception.Compile(hissText(lines), nil); len(errs) == 0 {
+		if err := elsewhere(hissText(lines), hiss.Interception); err != nil {
+			return err
+		}
+		return CheckHissApps(d.Set()) // the rest of NotYet stops no other rule
 	}
 	_, err := tabLines(lines)
 	return err
