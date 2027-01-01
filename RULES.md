@@ -734,7 +734,7 @@ function connection(c) {
   traffic to. It has 10 milliseconds, as `connection` has, and runs in the same script.
   One that answers with something else than it declares counts as a failure.
 - It gets a text, a site and a time (`"22:30"`) as text, a duration in milliseconds, a speed in
-  bytes a second, several values as a list, and `null` for `none`.
+  bytes a second, and `null` for `none`. For several values, as in `f("A"|"B")`, it is called once for each.
 - **A trigger** is started with `start(name, text)`, only inside `connection`, `request`, `answer` and
   `websocket`, while there is traffic of a device. It counts for that device, and only if the
   call ends without an error. Each has its own switch: while that is off, `start` gives back `false`.

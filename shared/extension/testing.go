@@ -588,7 +588,7 @@ func (b *bench) declared(name, of, args string) (any, error) {
 		case !p.Left:
 			return nil, fmt.Errorf("%s: %s is missing", d.Name, p.Name)
 		case p.Default != nil:
-			given[i] = Given{*p.Default}
+			given[i] = p.Default
 		}
 	}
 	q, bad := callQuestion(d, c, given)
@@ -616,39 +616,25 @@ func testGiven(p hiss.DeclaredParam, raw any) (out Given, ok bool) {
 	if raw == nil {
 		return nil, p.Default == nil && (p.Left || p.Type.None)
 	}
-	all, list := raw.([]any)
-	if !list {
-		all = []any{raw}
-	} else if !p.Type.Many || len(all) == 0 {
-		return nil, false
-	}
-	for _, x := range all {
-		v := hiss.Value{Kind: p.Kind}
-		switch x := x.(type) {
-		case string:
-			v.Text = x
-			if ok = p.Kind == hiss.Text || p.Kind == hiss.Site; p.Kind == hiss.Time {
-				at, err := time.Parse("15:04", x)
-				v.Text, v.Num, ok = "", float64(at.Hour()*60+at.Minute()), err == nil
-			}
-		case bool:
-			if ok = p.Kind == hiss.Bool; x {
-				v.Num = 1
-			}
-		case float64:
-			v.Num, ok = x, p.Kind == hiss.Number || p.Kind == hiss.Speed
-			if p.Kind == hiss.Long {
-				v.Num, ok = x/1000, true
-			}
-		default:
-			ok = false
+	v := hiss.Value{Kind: p.Kind}
+	switch x := raw.(type) {
+	case string:
+		v.Text = x
+		if ok = p.Kind == hiss.Text || p.Kind == hiss.Site; p.Kind == hiss.Time {
+			at, err := time.Parse("15:04", x)
+			v.Text, v.Num, ok = "", float64(at.Hour()*60+at.Minute()), err == nil
 		}
-		if !ok {
-			return nil, false
+	case bool:
+		if ok = p.Kind == hiss.Bool; x {
+			v.Num = 1
 		}
-		out = append(out, v)
+	case float64:
+		v.Num, ok = x, p.Kind == hiss.Number || p.Kind == hiss.Speed
+		if p.Kind == hiss.Long {
+			v.Num, ok = x/1000, true
+		}
 	}
-	return out, true
+	return &v, ok
 }
 
 func (b *bench) connection(text string) (any, error) {

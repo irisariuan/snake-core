@@ -51,12 +51,12 @@ func TestDeclares(t *testing.T) {
 	}
 }
 
-func letters(s string) Given { return Given{{Kind: hiss.Text, Text: s}} }
+func letters(s string) Given { return &hiss.Value{Kind: hiss.Text, Text: s} }
 
 func TestCall(t *testing.T) {
 	onBoth(t, func(t *testing.T, h *Host) {
 		code := `
-// @function show(a: text|..., b: number, c: time, d: duration, e: boolean, g: speed, f: site? = none): text
+// @function show(a: text[], b: number, c: time, d: duration, e: boolean, g: speed, f: site? = none): text
 // @function over(minutes: number = 60): boolean
 // @function bad(how: text): number
 // @function same(a: text): text
@@ -80,9 +80,9 @@ function bad(c, how) {
 			"function show(c, a, b, d, e, f, i, g) { return JSON.stringify({ n: c.names, l: arguments.length, a, b, d, e, f, g, i }) }", 1)
 		h.Set([]Source{open("Kids", code)})
 		c := Connection{Names: []string{"a.example"}, Port: 443}
-		num := func(k hiss.Kind, v float64) Given { return Given{{Kind: k, Num: v}} }
-		v, err := h.Call("kids", "show", c, []Given{{{Kind: hiss.Text, Text: "x"}, {Kind: hiss.Text, Text: "y"}}, num(hiss.Number, 1.5), num(hiss.Time, 1350), num(hiss.Long, 90), num(hiss.Bool, 1), num(hiss.Speed, 1e6), nil})
-		if want := `{"n":["a.example"],"l":8,"a":["x","y"],"b":1.5,"d":"22:30","e":90000,"f":true,"g":null,"i":1000000}`; err != nil || v.Value.Kind != hiss.Text || v.Value.Text != want {
+		num := func(k hiss.Kind, v float64) Given { return &hiss.Value{Kind: k, Num: v} }
+		v, err := h.Call("kids", "show", c, []Given{letters("x"), num(hiss.Number, 1.5), num(hiss.Time, 1350), num(hiss.Long, 90), num(hiss.Bool, 1), num(hiss.Speed, 1e6), nil})
+		if want := `{"n":["a.example"],"l":8,"a":"x","b":1.5,"d":"22:30","e":90000,"f":true,"g":null,"i":1000000}`; err != nil || v.Value.Kind != hiss.Text || v.Value.Text != want {
 			t.Errorf("%+v %v", v, err)
 		}
 		// The same script as function connection.
@@ -110,7 +110,7 @@ function bad(c, how) {
 			t.Error(err)
 		}
 		// What does not fit the declaration.
-		for _, args := range [][]Given{{}, {nil}, {num(hiss.Number, 1)}, {letters("a"), letters("b")}, {{{Kind: hiss.Text}, {Kind: hiss.Text}}}, {{{Kind: hiss.Text, List: []hiss.Value{}}}}} {
+		for _, args := range [][]Given{{}, {nil}, {num(hiss.Number, 1)}, {letters("a"), letters("b")}, {&hiss.Value{Kind: hiss.Text, List: []hiss.Value{}}}} {
 			if _, err := h.Call("kids", "same", c, args); KindOf(err) != NoFunction {
 				t.Errorf("%v: %v", args, err)
 			}

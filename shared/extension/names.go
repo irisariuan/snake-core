@@ -64,8 +64,9 @@ var whyLost = []struct {
 	{lostMinute, fmt.Sprintf("it started more than %d triggers in a minute: the others are lost", aMinute)},
 }
 
-// Given is an argument of a declared function: its values, none for nothing.
-type Given []hiss.Value
+// Given is an argument of a declared function, nil for none. Where a rule has
+// several values for it, each is a call of its own.
+type Given *hiss.Value
 
 // Called is the answer of a declared function.
 type Called struct {
@@ -171,29 +172,18 @@ func callQuestion(d *hiss.Declared, c Connection, args []Given) (question, *Erro
 	q := calling{Name: d.Name, Of: c, Args: []any{}, Result: resultTypes[d.Result]}
 	for i, a := range args {
 		p := d.Params[i]
-		if len(a) == 0 {
+		if a == nil {
 			if p.Default != nil || !p.Left && !p.Type.None {
 				return question{}, errGiven
 			}
 			q.Args = append(q.Args, nil)
 			continue
 		}
-		if len(a) > 1 && !p.Type.Many {
+		x, ok := forScript(*a, p.Kind)
+		if !ok {
 			return question{}, errGiven
 		}
-		all := []any{}
-		for _, v := range a {
-			x, ok := forScript(v, p.Kind)
-			if !ok {
-				return question{}, errGiven
-			}
-			all = append(all, x)
-		}
-		if p.Type.Many {
-			q.Args = append(q.Args, all)
-		} else {
-			q.Args = append(q.Args, all[0])
-		}
+		q.Args = append(q.Args, x)
 	}
 	return question{Function: OnCall, declared: d.Name, Head: encode(q)}, nil
 }
