@@ -58,6 +58,7 @@ func TestCall(t *testing.T) {
 		code := `
 // @function show(a: text[], b: number, c: time, d: duration, e: boolean, g: speed, f: site? = none): text
 // @function over(minutes: number = 60): boolean
+// @function most(minutes: number? = 60): boolean
 // @function bad(how: text): number
 // @function same(a: text): text
 // @storage
@@ -67,6 +68,7 @@ function connection(c) { n++; return false }
 function show(c, ...all) { return JSON.stringify([c.names, c.port, arguments.length, all]) }
 function over(c, minutes) { storage.set("n", "1"); return n > minutes }
 function same(c, a) { return a }
+function most(c, m) { return m === null }
 function bad(c, how) {
   if (how === "fine") return 1;
   if (how === "text") return "1";
@@ -93,6 +95,10 @@ function bad(c, how) {
 			if v, err := h.Call("kids", "over", c, []Given{num(hiss.Number, m)}); err != nil || v.Value.Kind != hiss.Bool || v.Value.Num != want {
 				t.Errorf("%v: %+v %v", m, v, err)
 			}
+		}
+		// none is given, though the parameter has a default.
+		if v, err := h.Call("kids", "most", c, []Given{nil}); err != nil || v.Value.Num != 1 {
+			t.Errorf("%+v %v", v, err)
 		}
 		for how, want := range map[string]Kind{"text": Answer, "nan": Answer, "async": Answer, "throw": Code, "nothing": Answer, "loop": Time} {
 			h.Call("kids", "bad", c, []Given{letters("fine")}) // several failures in a row pause it

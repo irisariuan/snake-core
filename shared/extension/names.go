@@ -173,7 +173,7 @@ func callQuestion(d *hiss.Declared, c Connection, args []Given) (question, *Erro
 	for i, a := range args {
 		p := d.Params[i]
 		if a == nil {
-			if p.Default != nil || !p.Left && !p.Type.None {
+			if !p.Type.None && !p.Type.Left {
 				return question{}, errGiven
 			}
 			q.Args = append(q.Args, nil)
