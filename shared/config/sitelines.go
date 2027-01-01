@@ -14,7 +14,10 @@ import (
 // destination. Its MITM lines count for the connections that no policy takes,
 // which go as if it were not there.
 func (p *Policy) TakesNothing() bool {
-	return !p.AllTraffic && len(p.Apps)+len(p.ExcludeApps)+len(p.Domains)+len(p.ASNs)+len(p.CIDRs)+len(p.Lists) == 0
+	if p.AllTraffic || len(p.Apps)+len(p.ExcludeApps)+len(p.ASNs)+len(p.CIDRs)+len(p.Lists) > 0 {
+		return false
+	}
+	return len(p.Domains) == 0 || IsNewer(hissText(p.Domains)) && !hasRules(hissText(p.Domains), hiss.Connections)
 }
 
 // siteLines checks a policy's lines, and leaves the empty ones out.
@@ -162,7 +165,8 @@ func (c *Config) OldSiteLines() error {
 	return nil
 }
 
-// HasMITM reports whether the policy says something about interception.
+// HasMITM reports whether the policy says something about interception outside of its
+// text and its rule lists: see Config.HasTab.
 func (p *Policy) HasMITM() bool { return p.hasLines() || len(p.Content) > 0 }
 
 // hasLines reports whether it has lines for sites, its own or in lists, or may
@@ -175,10 +179,10 @@ type Intercept struct {
 	Content []ContentRule // Policy.Content, or that of Policy.MITMAgreed
 	Sites   []string      // Config.NamedSites, if a line is "*"
 
-	// Hiss is the MITM tab of a policy in version 2, in place of Lines, and Rules
-	// what its other rules are, if the tab has a "*". Auto: the sites that a rule
-	// leads elsewhere are opened too (Policy.MITMAuto).
-	Hiss  string
+	// Hiss are the texts with the MITM rules of a policy in Hiss (Config.TabTexts), in
+	// place of Lines, and Rules what its other rules are, if one of them has a "*".
+	// Auto: the sites that a rule leads elsewhere are opened too (Policy.MITMAuto).
+	Hiss  []string
 	Rules *hiss.Set
 	Auto  bool
 	// Extensions are those whose names its rules can use.
@@ -191,7 +195,7 @@ type Intercept struct {
 func (c *Config) Intercepts() map[int]Intercept {
 	out := map[int]Intercept{}
 	for _, p := range c.Policies {
-		if !p.HasMITM() || p.MITMHeld && p.MITMAgreed == nil {
+		if !c.HasTab(p) || p.MITMHeld && p.MITMAgreed == nil {
 			continue
 		}
 		if p.inHiss() {
@@ -269,7 +273,7 @@ var redirects = regexp.MustCompile(`(?i)redirect\s*[:\[]`)
 func (c *Config) HoldRedirects(was *Config, before func(Policy) Policy) {
 	for i := range c.Policies {
 		p := &c.Policies[i]
-		if !p.hasLines() || p.MITMHeld {
+		if p.MITMHeld || !p.hasLines() && len(c.TabTexts(*p)) == 0 {
 			continue
 		}
 		now := c.Redirects(*p)

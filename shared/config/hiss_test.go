@@ -179,7 +179,7 @@ func TestInterceptsHiss(t *testing.T) {
 			continue
 		}
 		got := c.Intercepts()[1]
-		if got.Hiss != x.want || (got.Rules != nil) != x.star || got.Auto != x.auto || len(got.Lines) > 0 {
+		if strings.Join(got.Hiss, "\n") != x.want || (got.Rules != nil) != x.star || got.Auto != x.auto || len(got.Lines) > 0 {
 			t.Errorf("%s: %+v", name, got)
 		}
 		if name == "unused rules" && len(got.Rules.Rules) > 0 {
@@ -327,7 +327,7 @@ func TestHeldInHiss(t *testing.T) {
 			t.Error(got)
 		}
 		for _, x := range c.Intercepts() {
-			if x.Hiss != "" {
+			if len(x.Hiss) > 0 {
 				t.Error(x)
 			}
 		}

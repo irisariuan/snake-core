@@ -105,6 +105,9 @@ type Result struct {
 	Errors     int         `json:"errors"`
 	Warnings   int         `json:"warnings"`
 	Completion *Completion `json:"completion,omitempty"`
+	// MITM is how many of the rules open sites, in a text that has rules for both
+	// (version 2.1).
+	MITM int `json:"mitm,omitempty"`
 }
 
 // Recent is what the device saw lately, offered as suggestions.

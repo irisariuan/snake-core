@@ -11,14 +11,16 @@ import (
 // that is taken and does nothing would be worse than one that is refused. set is what
 // text was compiled to, for the place where it stands.
 func NotYet(text string, set *hiss.Set, place *hiss.Place) error {
-	if err := elsewhere(text, place); err != nil {
-		return err
+	if place == hiss.Interception {
+		if err := elsewhere(text); err != nil {
+			return err
+		}
 	}
 	return notDone(set)
 }
 
-// elsewhere says that rules stand where they are not read.
-func elsewhere(text string, place *hiss.Place) error {
+// elsewhere says that rules stand in a MITM tab where they are not read.
+func elsewhere(text string) error {
 	if !IsNewer(text) {
 		return nil
 	}
@@ -26,12 +28,8 @@ func elsewhere(text string, place *hiss.Place) error {
 	all := func(what string) error {
 		return &hiss.Error{End: len(strings.SplitAfterN(text, "\n", 2)[0]), Text: what}
 	}
-	if place == hiss.Interception {
-		if other, errs := hiss.Compile(text, hiss.Connections); len(other.Rules)+len(errs) > 0 {
-			return all("in the MITM tab, version 2.1 needs the line @place mitm below @rules 2.1, and no other rules")
-		}
-	} else if other, errs := hiss.Compile(text, hiss.Interception); len(other.Rules)+len(errs) > 0 {
-		return all("rules for the MITM tab cannot stand among a policy's other rules yet: write them in the MITM tab")
+	if hasRules(text, hiss.Connections) {
+		return all("in the MITM tab, version 2.1 needs the line @place mitm below @rules 2.1, and no other rules")
 	}
 	return nil
 }

@@ -130,6 +130,7 @@ func checkHiss(text string, o Options) Result {
 	}
 	var set *hiss.Set
 	var errs []error
+	sets := []*hiss.Set{}
 	if place == hiss.Interception {
 		var d *interception.Rules
 		d, errs = interception.CompileWith([]string{text}, nil, o.Names)
@@ -144,9 +145,41 @@ func checkHiss(text string, o Options) Result {
 			errs = []error{err}
 		}
 	}
+	sets = append(sets, set)
+	if place == hiss.Connections && config.IsNewer(text) { // it has the MITM rules too
+		d, more := interception.CompileWith([]string{text}, nil, o.Names)
+		if len(more) == 0 {
+			if err := config.NotYet("", d.Set(), hiss.Connections); err != nil {
+				more = []error{err}
+			}
+		}
+		told := map[string]bool{}
+		for _, err := range errs {
+			told[errAt(err)] = true
+		}
+		for _, err := range more {
+			if !told[errAt(err)] {
+				errs = append(errs, err)
+			}
+		}
+		for _, r := range d.Set().Rules {
+			if !r.Out {
+				res.MITM++
+			}
+		}
+		sets = append(sets, d.Set())
+	}
+	var onSave []error
+	var rules []*hiss.Rule
+	for i, s := range sets {
+		rules = append(rules, s.Rules...)
+		if i == 0 || len(onSave) == 0 { // both tell of the same use lines
+			onSave = append(onSave, s.OnSave...)
+		}
+	}
 	// What is wrong with names of extensions keeps no rule from being used when it comes
 	// from elsewhere, so only the editor says so.
-	for _, err := range slices.Concat(errs, set.OnSave) {
+	for _, err := range slices.Concat(errs, onSave) {
 		from, to := 0, len(raw[0])
 		var e *hiss.Error
 		if errors.As(err, &e) {
@@ -154,7 +187,7 @@ func checkHiss(text string, o Options) Result {
 		}
 		tell(from, max(from, to), err.Error(), false)
 	}
-	for _, r := range set.Rules {
+	for _, r := range rules {
 		one := &hiss.Set{Rules: []*hiss.Rule{r}}
 		if err := config.CheckHissApps(one); err != nil {
 			tell(r.Pos, r.End, trimRule(err.Error()), false)
@@ -190,14 +223,25 @@ func checkHiss(text string, o Options) Result {
 			}
 		})
 	}
-	for _, n := range set.Notes(text) {
-		tell(min(n.Pos, len(text)), min(n.End, len(text)), n.Text, true)
+	for _, s := range sets {
+		for _, n := range s.Notes(text) {
+			tell(min(n.Pos, len(text)), min(n.End, len(text)), n.Text, true)
+		}
 	}
 	if o.Cursor >= 0 {
 		res.Completion = hiss.Complete(text, bytesAt(text, o.Cursor), place,
 			hiss.Known{Sites: o.Recent.Names, Extensions: o.Extensions, Declares: o.Names, Networks: o.Networks, Policies: slices.Sorted(maps.Keys(o.Policies)), Devices: o.Devices})
 	}
 	return res
+}
+
+// errAt is an error with its place.
+func errAt(err error) string {
+	var e *hiss.Error
+	if errors.As(err, &e) {
+		return fmt.Sprint(e.Pos, e.End, err)
+	}
+	return err.Error()
 }
 
 func lastRune(s string) int {

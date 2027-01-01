@@ -341,7 +341,7 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 			}
 		}
 		own := p.Enabled
-		if p.TakesNothing() && sitelist.Says(c.LinesInUse(p)) {
+		if c.TakesNothing(p) && sitelist.Says(c.LinesInUse(p)) {
 			e.rests = append(e.rests, policy{p: p, own: own})
 		}
 		p = ways[0]
@@ -387,8 +387,8 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 		default:
 			pol.rules = ruleset.Compile("", domains, asns, cidrs, asn)
 		}
-		if err := config.TabMistake(p.MITM); err != nil && !p.MITMHeld {
-			e.Unsupported = append(e.Unsupported, p.Name+": its MITM tab has a mistake, so it opens no site: "+err.Error())
+		if err := c.TabError(p); err != nil && !p.MITMHeld {
+			e.Unsupported = append(e.Unsupported, p.Name+": its MITM rules have a mistake, so it opens no site: "+err.Error())
 		}
 		if pol.rules.Hiss() {
 			pol.known = config.HissApps(pol.rules.Set())

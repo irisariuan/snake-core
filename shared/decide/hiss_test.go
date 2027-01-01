@@ -277,6 +277,11 @@ func TestClashes(t *testing.T) {
 			t.Error(x, err)
 		}
 	}
+	// So do the MITM rules of both.
+	tab := with("@rules 2.1\na.example\n@place mitm {\n  a.example -> rewrite(\"/a\")\n}", "@rules 2.1\n@place mitm\na.example -> rewrite(\"/b\")")
+	if err := RefuseClashes(tab, was); err == nil || !strings.Contains(err.Error(), `/a`) || !strings.Contains(err.Error(), `/b`) {
+		t.Error(err)
+	}
 	for _, lookup := range []bool{false, true} {
 		v := New(now, nil).Decide(Flow{Names: []string{"a.example"}, Network: "tcp", Port: 443, Lookup: lookup})
 		if v.Against != "a.example -> redirect(y.example)" || v.Rule != "a.example -> redirect(x.example)" || v.Action != config.ActionBlock && !v.Blocked {
@@ -379,5 +384,25 @@ func TestSwitchesExits(t *testing.T) {
 	c.Profiles[0].Exits[2] = "d"
 	if got, _ := New(c, nil).Joined(NewSessions(), "k", ""); len(got) != 0 || RefuseSave(c, config.Default()) == nil {
 		t.Error("it is turned on where it goes out directly", got)
+	}
+}
+
+// MITM rules alone count for what no policy takes, wherever they stand.
+func TestRestOneText(t *testing.T) {
+	const tab = "@rules 2.1\n@place mitm\ny.example"
+	for _, lists := range [][]string{nil, {"l"}} {
+		c := config.Default()
+		c.RuleLists = []config.RuleList{{Name: "l", Domains: strings.Split(tab, "\n")}}
+		c.Policies = []config.Policy{{ID: 1, Name: "p", Enabled: true, Action: config.ActionDirect, Domains: strings.Split(tab, "\n"), Lists: lists}}
+		if lists != nil {
+			c.Policies[0].Domains = []string{"@rules 2.1"}
+		}
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		e := New(c, nil)
+		if got := e.Rest(""); got != 1 || e.Decide(Flow{Names: []string{"y.example"}}).Policy != 0 {
+			t.Errorf("%v: %d", lists, got)
+		}
 	}
 }

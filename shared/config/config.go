@@ -1373,6 +1373,9 @@ func (c *Config) validate(had hadText) error {
 			return err
 		}
 		lines, err := tabLines(own.MITM)
+		if own.twoTexts() && !(had(hadTab, hissText(own.MITM)) && had(hadRules, hissText(own.Domains))) {
+			err = errTwoTexts
+		}
 		if inRules(err) && had(hadTab, hissText(own.MITM)) {
 			lines, err = own.MITM, nil
 		}
@@ -1384,7 +1387,7 @@ func (c *Config) validate(had hadText) error {
 			return fmt.Errorf("%s: %w", where, err)
 		}
 		c.Policies[i].MITM, c.Policies[i].Content = lines, rules
-		c.Policies[i].MITMHeld = own.MITMHeld && c.Policies[i].HasMITM()
+		c.Policies[i].MITMHeld = own.MITMHeld && c.HasTab(c.Policies[i])
 		c.Policies[i].MITMAgreed = c.Policies[i].agreed()
 		c.Policies[i].tidyHere()
 		if err := c.checkPlaces(where, own); err != nil {

@@ -49,7 +49,7 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, hub *i
 	set := inspect.Compile(rules, sitelist.Compile(nil, lines).Actions)
 	if config.IsHiss(lines) {
 		p := &Proxy{Path: filepath.Join(t.TempDir(), "ca.pem"), Sessions: ruleset.NewSessions()}
-		if err := p.Configure(config.MITM{On: true}, map[int]config.Intercept{1: {Hiss: strings.Join(lines, "\n"), Content: rules}}); err != nil {
+		if err := p.Configure(config.MITM{On: true}, map[int]config.Intercept{1: {Hiss: []string{strings.Join(lines, "\n")}, Content: rules}}); err != nil {
 			t.Fatal(err)
 		}
 		set = p.cfg.Load().rulesFor(1, browser, "site.test")

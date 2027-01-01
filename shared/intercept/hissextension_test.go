@@ -43,7 +43,7 @@ function request(r) { start("seen", r.method) }`
 	}
 	use := func(rules string, have ...config.Extension) {
 		t.Helper()
-		if err := r.Configure(config.MITM{On: true}, map[int]config.Intercept{0: {Hiss: "@rules 2.1\n@place mitm\nuse risky from extension \"Kids\"\n" + rules, Extensions: have}}); err != nil {
+		if err := r.Configure(config.MITM{On: true}, map[int]config.Intercept{0: {Hiss: []string{"@rules 2.1\n@place mitm\nuse risky from extension \"Kids\"\n" + rules}, Extensions: have}}); err != nil {
 			t.Fatal(err)
 		}
 		c.CloseIdleConnections()

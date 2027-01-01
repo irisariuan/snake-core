@@ -394,6 +394,34 @@ func listMark(l config.RuleList) string {
 // comes back into settings that someone sent may be new because they left it
 // out (Daemon.heard).
 func fit(cfg *config.Config, states map[string]*followed, current, accept bool) (*config.Config, map[string]*followed) {
+	out, states := fitAll(cfg, states, current, accept)
+	for i := range out.Policies {
+		p := &out.Policies[i]
+		k := slices.IndexFunc(cfg.Policies, func(w config.Policy) bool { return w.ID == p.ID })
+		if k < 0 || p.From != nil {
+			continue
+		}
+		if cfg.Policies[k].From != nil {
+			p.JoinTab() // the router carried out the MITM rules in its text
+		} else if accept {
+			continue
+		}
+		// Or it has put other ones in a list that an own policy uses.
+		out.HoldTab(p, cfg, cfg.Policies[k])
+	}
+	// After that: of a policy that waits already, what goes on is not kept any more.
+	if !accept {
+		out.HoldRedirects(cfg, func(p config.Policy) config.Policy {
+			if i := slices.IndexFunc(cfg.Policies, func(w config.Policy) bool { return w.ID == p.ID }); i >= 0 {
+				return cfg.Policies[i]
+			}
+			return config.Policy{}
+		})
+	}
+	return out, states
+}
+
+func fitAll(cfg *config.Config, states map[string]*followed, current, accept bool) (*config.Config, map[string]*followed) {
 	out := *cfg
 	out.Policies, out.Profiles, out.RuleLists = slices.Clone(cfg.Policies), slices.Clone(cfg.Profiles), slices.Clone(cfg.RuleLists)
 	out.Folders, out.Extensions = slices.Clone(cfg.Folders), slices.Clone(cfg.Extensions)
@@ -465,14 +493,7 @@ func fit(cfg *config.Config, states map[string]*followed, current, accept bool) 
 		}
 		f.put(&out, saved, x, &next)
 	}
-	if !accept {
-		out.HoldRedirects(cfg, func(p config.Policy) config.Policy {
-			if i := slices.IndexFunc(cfg.Policies, func(w config.Policy) bool { return w.ID == p.ID }); i >= 0 {
-				return cfg.Policies[i]
-			}
-			return config.Policy{}
-		})
-	}
+
 	return &out, states
 }
 
@@ -762,6 +783,8 @@ func makeOwn(cfg *config.Config, states map[string]*followed, id int, keep bool)
 	if config.IsHiss(p.Domains) && slices.Contains(config.ExtensionsIn(p.Domains), noExtension) {
 		return errors.New("its rules ask for an extension by a name that is put together or a parameter, so they cannot ask your copy of it: write the name itself into extension(...) on the router first")
 	}
+	p.JoinTab()
+	cfg.HoldTab(&p, cfg, cfg.Policies[i]) // the router carried out the MITM rules in its text
 	if keep {
 		p.ID = 1
 		for _, x := range cfg.Policies {
@@ -924,8 +947,15 @@ func extensionsUsed(cfg *config.Config, but map[int]bool) map[string]bool {
 			}
 		}
 		names := config.TabExtensions(p.MITM)
+		for _, t := range cfg.TabTexts(p) {
+			names = append(names, config.TabExtensions(strings.Split(t, "\n"))...)
+		}
 		if p.MITMAgreed != nil {
 			names = append(names, config.TabExtensions(p.MITMAgreed.Lines)...)
+			for _, t := range p.MITMAgreed.Texts {
+				names = append(names, config.TabExtensions(strings.Split(t, "\n"))...)
+				names = append(names, config.ExtensionsIn(strings.Split(t, "\n"))...)
+			}
 		}
 		for _, n := range names {
 			used[match.ExtensionKey(n)] = true

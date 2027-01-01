@@ -23,10 +23,10 @@ func TestHissOpens(t *testing.T) {
 	m := &Proxy{Path: filepath.Join(t.TempDir(), "ca.pem"), Sessions: ruleset.NewSessions()}
 	m.Network = func(name string) (hiss.Value, bool) { return home, name == "Home" }
 	if err := m.Configure(config.MITM{On: true}, map[int]config.Intercept{
-		1: {Hiss: "@rules 2\n*\n!no.a.example", Rules: rules},
-		2: {Hiss: "@rules 2\n!no.example", Auto: true},
-		3: {Hiss: "@rules 2\na.example\nb.example -> dorp"}, // is never saved
-		4: {Hiss: "@rules 2\ndevice(\"tv\") and tv.example\nnetwork(\"Home\") and home.example\n!away.example\nnetwork(\"Away\") and (away.example|out.example)"},
+		1: {Hiss: []string{"@rules 2\n*\n!no.a.example"}, Rules: rules},
+		2: {Hiss: []string{"@rules 2\n!no.example"}, Auto: true},
+		3: {Hiss: []string{"@rules 2\na.example\nb.example -> dorp"}}, // is never saved
+		4: {Hiss: []string{"@rules 2\ndevice(\"tv\") and tv.example\nnetwork(\"Home\") and home.example\n!away.example\nnetwork(\"Away\") and (away.example|out.example)"}},
 	}); err != nil {
 		t.Fatal(err)
 	}

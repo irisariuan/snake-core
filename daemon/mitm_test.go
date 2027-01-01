@@ -724,3 +724,27 @@ func TestMITMAgreedKept(t *testing.T) {
 		t.Errorf("agreed to: %d %v", code, old())
 	}
 }
+
+// MITM rules in a policy's text or in its lists are the computer's own to change too; its
+// other rules are not.
+func TestManagerLeavesMITMRulesInText(t *testing.T) {
+	with := func(policy, list string) *config.Config {
+		c := config.Default()
+		c.RuleLists = []config.RuleList{{Name: "l", Domains: strings.Split("@rules 2.1\n"+list, "\n")}}
+		c.Policies = []config.Policy{{ID: 1, Name: "p", Action: config.ActionDirect, Lists: []string{"l"}, Domains: strings.Split("@rules 2.1\n"+policy, "\n")}}
+		return c
+	}
+	const tab = "\n@place mitm {\n  c.example\n}"
+	was := with("a.example"+tab, "b.example")
+	for _, x := range []struct {
+		policy, list string
+		sets         bool
+	}{
+		{"a.example" + tab, "b.example", false}, {"a.example\nd.example" + tab, "b.example", false}, {"a.example" + tab, "b.example" + tab, true},
+		{"a.example", "b.example", true}, {"a.example\n@place mitm {\n  c.example\n  d.example\n}", "b.example", true},
+	} {
+		if got := setsMITM(was, with(x.policy, x.list)); got != x.sets {
+			t.Errorf("%q %q: %v", x.policy, x.list, got)
+		}
+	}
+}

@@ -45,16 +45,22 @@ func sameContent(a, b []config.ContentRule) bool {
 // other traffic and they are not only names (content rules would change that
 // traffic too).
 func opensMore(c *config.Config, p config.Policy, was *config.Config, old config.Policy) bool {
+	if c.TabMark(p) != "" {
+		return !c.SameTab(p, was, old) || !sameContent(p.Content, old.Content)
+	}
 	all := withListLines(c, p)
 	if !slices.Equal(all.MITM, withListLines(was, old).MITM) || !sameContent(p.Content, old.Content) {
 		return true
 	}
-	return !sameTraffic(c, p, was, old) && (p.TakesNothing() || len(p.Content) > 0 || !allPlain(all.MITM))
+	return !sameTraffic(c, p, was, old) && (c.TakesNothing(p) || len(p.Content) > 0 || !allPlain(all.MITM))
 }
 
 // sameTraffic: they are for the same traffic, also by what is in their rule
 // lists, whatever those are called.
 func sameTraffic(c *config.Config, p config.Policy, was *config.Config, old config.Policy) bool {
+	if c.TabMark(p)+was.TabMark(old) != "" && config.IsHiss(p.Domains) && config.IsHiss(old.Domains) {
+		return c.Traffic(p) == was.Traffic(old)
+	}
 	return takesSame(p, old) && slices.EqualFunc(p.Lists, old.Lists, func(n, before string) bool {
 		now, ok := listRules(c, n)
 		then, had := listRules(was, before)
@@ -107,17 +113,17 @@ func opensMoreHere(c *config.Config, p config.Policy, was *config.Config, old co
 		return true
 	}
 	led := setOf(was.Redirects(old))
-	return slices.ContainsFunc(c.Redirects(p), func(l string) bool { return !led[l] }) || !sameTraffic(c, p, was, old) && (p.TakesNothing() || !allPlain(mine))
+	return slices.ContainsFunc(c.Redirects(p), func(l string) bool { return !led[l] }) || !sameTraffic(c, p, was, old) && (c.TakesNothing(p) || !allPlain(mine))
 }
 
 // needsYes says whether the person has to agree to the MITM rules of p, which
 // is of the settings c, when it was old in the settings was (nil: it is new).
 func needsYes(c *config.Config, p config.Policy, was *config.Config, old *config.Policy) bool {
-	all := withListLines(c, p)
-	if len(p.MITM)+len(p.Content)+len(p.MITMLists) > 0 && (old == nil || old.MITMHeld || opensMore(c, p, was, *old)) {
+	all, one := withListLines(c, p), c.TabMark(p) != ""
+	if (one || len(p.MITM)+len(p.Content)+len(p.MITMLists) > 0) && (old == nil || old.MITMHeld || opensMore(c, p, was, *old)) {
 		return true
 	}
-	if len(all.MITM) == 0 && !p.MITMAuto {
+	if len(all.MITM) == 0 && !one && !p.MITMAuto {
 		return false
 	}
 	// Nor where a redirect: rule leads a site that it opens, or what it opens by
@@ -134,10 +140,15 @@ func needsYes(c *config.Config, p config.Policy, was *config.Config, old *config
 
 // agreedTo is what the MITM tab of a policy whose rules are used says.
 func agreedTo(c *config.Config, p config.Policy) config.MITMAgreed {
+	if a, ok := c.Agree(p); ok {
+		return a
+	}
 	return config.MITMAgreed{Lines: withListLines(c, p).MITM, Content: p.Content, Auto: p.MITMAuto, Redirects: c.Redirects(p)}
 }
 
-func isEmpty(a config.MITMAgreed) bool { return len(a.Lines)+len(a.Content) == 0 && !a.Auto }
+func isEmpty(a config.MITMAgreed) bool {
+	return len(a.Lines)+len(a.Content)+len(a.Texts) == 0 && !a.Auto
+}
 
 // goingOn is the policy p of the settings c, whose rules wait, with what it
 // goes on with: what it used as old in the settings was. Where that is all it
@@ -155,16 +166,22 @@ func goingOn(c *config.Config, p config.Policy, was *config.Config, old *config.
 	if !sameTraffic(c, p, was, *old) {
 		// Only rules that are names of sites say the same for other traffic.
 		a.Content = nil
-		if config.IsHiss(a.Lines) { // which say nothing by themselves
+		if len(a.Texts) > 0 { // these have the sites that "*" stood for
+			if a.AnySite() {
+				a = config.MITMAgreed{}
+			}
+		} else if config.IsHiss(a.Lines) { // which say nothing by themselves
 			a.Lines, a.Auto = nil, false // the lines with ! hold for Auto too
 		}
-		a.Lines = filter(a.Lines, isPlainName)
-		if p.TakesNothing() {
+		if len(a.Texts) == 0 {
+			a.Lines = filter(a.Lines, isPlainName)
+		}
+		if c.TakesNothing(p) {
 			a = config.MITMAgreed{}
 		}
 	}
 	now, known := agreedTo(c, p), setOf(a.Redirects)
-	if !isEmpty(a) && slices.Equal(now.Lines, a.Lines) && sameContent(now.Content, a.Content) && (a.Auto || !now.Auto) &&
+	if !isEmpty(a) && now.Mark == a.Mark && (a.Mark != "" || slices.Equal(now.Lines, a.Lines)) && sameContent(now.Content, a.Content) && (a.Auto || !now.Auto) &&
 		!slices.ContainsFunc(now.Redirects, func(r string) bool { return !known[r] }) {
 		useMITM(&p)
 	} else if isEmpty(a) && old.MITMAgreed == nil {
