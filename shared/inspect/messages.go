@@ -341,7 +341,7 @@ func (s *side) ask(kind byte, p []byte, cut, gone bool) (out []byte, drop bool) 
 			s.x.o.started(r, c.Starts)
 		}
 		if err == nil && !c.Block {
-			s.x.succeeded(r)
+			s.x.succeeded(r, c.Failed)
 		}
 		switch {
 		case gone:

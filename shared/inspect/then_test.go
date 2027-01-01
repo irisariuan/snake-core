@@ -24,6 +24,7 @@ func TestThenAfterExtension(t *testing.T) {
 	}
 	host.Set([]extension.Source{
 		all("ok", "", false), all("bad", "throw new Error('no')", false), all("stop", "return 'block'", false), all("sees", "return 'block'", true),
+		all("sees-bad", "throw new Error('no')", true), {Name: "sees-none", Allowed: true, Watch: true, Code: "var a = 1"},
 		all("adds", "if (r.headers) r.headers['x-e'] = ['1']; else r.text += 'e'", false),
 		{Name: "off", Code: "function request() {}"},
 		{Name: "fakes", Allowed: true, Code: "function request() { return reply({status: 203, body: 'made'}) }"},
@@ -78,6 +79,9 @@ func TestThenAfterExtension(t *testing.T) {
 		{"a.test/a -> run('adds', in: request) then run('ok', in: response) then set_header('X-A', '1', in: response)", "body answer X-A=1 X-E=1; body; one"},
 		{"a.test/a -> run('sees', in: request) then set($v, 'yes')", "body; body set; one"},
 		{"a.test/a -> run('bad', in: request) then set($v, 'yes')", "body; body; one"},
+		{"a.test/a -> run('sees-bad', in: request) then set($v, 'yes')", "body; body; one"},
+		{"a.test/a -> run('sees-bad', in: response) then set($v, 'yes')", "body; body; one"},
+		{"a.test/a -> run('sees-none', in: request) then set($v, 'yes')", "body; body; one"},
 		{"a.test/a -> run('off', in: request) then set($v, 'yes')", "body; body; one"},
 		{"a.test/a -> run('bad', in: request) then run('adds', in: request) then set($v, 'yes')", "body; body; one"},
 		{"a.test/a -> run('bad', in: request) then run('adds', in: response) then set($v, 'yes')", "body; body; one"},
