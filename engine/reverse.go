@@ -67,7 +67,7 @@ func (e *Engine) reverseWaysNow(f *decide.Flow) []decide.Verdict {
 	if paused && !e.pause.KeepKill {
 		return nil
 	}
-	f.At, f.Unplaced, f.Sessions, f.KillOnly = e.at, e.looking, e.sessions, paused
+	f.At, f.Unplaced, f.Sessions, f.KillOnly = e.at, e.unplaced(), e.sessions, paused
 	return e.dec.ReverseWays(*f)
 }
 
@@ -77,7 +77,7 @@ func (e *Engine) refusesName(f decide.Flow) func(name string) bool {
 		look := func(f decide.Flow) {
 			e.mu.RLock()
 			defer e.mu.RUnlock()
-			f.At, f.Unplaced, f.Sessions = e.at, e.looking, e.sessions
+			f.At, f.Unplaced, f.Sessions = e.at, e.unplaced(), e.sessions
 			_, no = e.dec.RefusesLookup(f)
 		}
 		f := decide.Flow{App: f.App, Names: []string{name}, Lookup: true, KillOnly: f.KillOnly}

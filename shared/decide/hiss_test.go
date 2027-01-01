@@ -287,3 +287,97 @@ func TestClashes(t *testing.T) {
 		t.Errorf("%+v", v)
 	}
 }
+
+// Rules turn policies on and off where the device comes onto a network or leaves it.
+func TestSwitches(t *testing.T) {
+	c := config.Default()
+	c.Routers = []config.Router{{Key: "k", Name: "Home", Tunnel: "t"}, {Key: "o", Name: "Office"}}
+	c.Tunnels = []config.Tunnel{{ID: "t", Type: config.TypeWireGuard}, {ID: "u", Type: config.TypeWireGuard}}
+	rules := func(lines ...string) []string { return append([]string{"@rules 2.1"}, lines...) }
+	c.Policies = []config.Policy{
+		{ID: 1, Name: "switches", Enabled: true, Tunnels: []string{"t"}, Domains: rules(`on join("Home") -> turn_off("VPN"), turn_on("Direct")`, `on leave("Home") -> turn_on("VPN")`, `on join("Office") -> turn_off("VPN")`)},
+		{ID: 2, Name: "VPN", Tunnels: []string{"u"}, Domains: rules("a.example")},
+		{ID: 3, Name: "Direct", Action: config.ActionDirect, Domains: rules("b.example")},
+		{ID: 4, Name: "off", Tunnels: []string{"t"}, Domains: rules(`on join("Office") -> turn_on("Direct")`)},
+		{ID: 5, Name: "rest", Enabled: true, Tunnels: []string{"t"}, Domains: rules("b.example")},
+	}
+	if err := errors.Join(c.Validate(), RefuseSave(c, config.Default())); err != nil {
+		t.Fatal(err)
+	}
+	e := New(c, nil)
+	for _, x := range []struct {
+		from, to string
+		want     []Turn
+	}{
+		{"", "", nil},
+		{"", "k", []Turn{{2, false}, {3, true}}},
+		{"k", "", []Turn{{2, true}}},
+		{"k", "o", []Turn{{2, true}}}, // on wins
+		{"", "o", []Turn{{2, false}}},
+	} {
+		if got, prof := e.Joined(NewSessions(), x.from, x.to); !slices.Equal(got, x.want) || prof != 0 {
+			t.Errorf("%q to %q: %v", x.from, x.to, got)
+		}
+	}
+	to := func(name string, unplaced bool) int {
+		return e.Decide(Flow{Names: []string{name}, Network: "tcp", Port: 443, Unplaced: unplaced}).Policy
+	}
+	if to("a.example", false) != 0 || to("a.example", true) != 2 {
+		t.Error("a policy that could be on does not count as on, or counts always")
+	}
+	if to("b.example", true) != 5 {
+		t.Error("a policy that goes out directly counts as on before it is known where the device is")
+	}
+	if !e.Lifts("u") || e.Lifts("t") {
+		t.Error("the tunnels that do not run")
+	}
+
+	// What can never be right is refused when it is saved, and does nothing if it is there.
+	c.Policies[3].Enabled, c.Policies[3].Domains = true, rules(`on leave("Home") -> turn_on("Direct")`)
+	err := RefuseSave(c, config.Default())
+	if err == nil || !strings.Contains(err.Error(), "goes out directly") || RefuseSave(c, c) != nil || c.Validate() != nil {
+		t.Error(err)
+	}
+	e = New(c, nil)
+	if got, _ := e.Joined(NewSessions(), "k", ""); !slices.Equal(got, []Turn{{2, true}}) || !strings.Contains(strings.Join(e.Unsupported, "\n"), "goes out directly") {
+		t.Error(got, e.Unsupported)
+	}
+	c.Policies[3].Domains = rules(`on join("Home") -> turn_off("off")`)
+	if err := RefuseSave(c, config.Default()); err == nil || !strings.Contains(err.Error(), "turn itself off") {
+		t.Error(err)
+	}
+}
+
+// The exit that a policy has in the running profile counts, also where it is off so far.
+func TestSwitchesExits(t *testing.T) {
+	c := config.Default()
+	c.Routers = []config.Router{{Key: "k", Name: "Home"}, {Key: "o", Name: "Office"}}
+	c.Tunnels = []config.Tunnel{{ID: "t", Type: config.TypeWireGuard}, {ID: "h", Type: config.TypeWireGuard}}
+	c.Exits = []config.Exit{{ID: "t", Name: "t", Kind: config.ExitTunnels, Tunnels: []string{"t"}}, {ID: "h", Name: "h", Kind: config.ExitTunnels, Tunnels: []string{"h"}}, {ID: "d", Name: "d", Kind: config.ExitDirect}}
+	c.Policies = []config.Policy{
+		{ID: 1, Name: "switches", Exit: "t", Enabled: true, Domains: []string{"@rules 2.1", `on leave("Home") -> turn_on("VPN")`}},
+		{ID: 2, Name: "VPN", Exit: "t", Enabled: true, Domains: []string{"@rules 2.1", "a.example"}},
+	}
+	c.Profiles = []config.Profile{{ID: 1, Name: "p", Policies: []int{1}, Exits: map[int]string{2: "h"}}}
+	c.DefaultProfile, c.ProfileSwitches = 1, true
+	e := New(c, nil)
+	if v := e.Decide(Flow{Names: []string{"a.example"}, Network: "tcp", Port: 443, Unplaced: true}); !slices.Equal(v.Tunnels, []string{"h"}) || !e.Lifts("h") {
+		t.Errorf("%+v", v)
+	}
+	for _, to := range []string{"", "o"} {
+		if got, prof := e.Joined(NewSessions(), "k", to); prof != 1 || !slices.Equal(got, []Turn{{2, true}}) {
+			t.Errorf("to %q: %v", to, got)
+		}
+	}
+	if err := RefuseSave(c, config.Default()); err != nil {
+		t.Error(err)
+	}
+	c.Profiles = append(c.Profiles, config.Profile{ID: 2, Name: "home", Policies: []int{1}, Routers: []string{"k"}, Exits: map[int]string{2: "d"}})
+	if err := RefuseSave(c, config.Default()); err != nil {
+		t.Error("a profile for the router's own network:", err)
+	}
+	c.Profiles[0].Exits[2] = "d"
+	if got, _ := New(c, nil).Joined(NewSessions(), "k", ""); len(got) != 0 || RefuseSave(c, config.Default()) == nil {
+		t.Error("it is turned on where it goes out directly", got)
+	}
+}

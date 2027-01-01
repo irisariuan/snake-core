@@ -150,6 +150,11 @@ type Engine struct {
 	// known whether at is right.
 	placed  string
 	looking bool
+	// turned are the policies that the last change of the network is to turn on, until
+	// they are (Turned); last is where the device was before Snake started (nil: that is
+	// not known).
+	turned []int
+	last   *string
 	// homeBy: see AwaitHome (zero: not waiting).
 	homeBy time.Time
 
@@ -287,7 +292,7 @@ func (e *Engine) Now() time.Time {
 // gives back which policies they turn on or off, and in which profile.
 func (e *Engine) Clock(from, to time.Time) (turns []decide.Turn, profile int) {
 	e.mu.RLock()
-	dec, at, looking := e.dec, e.placed, e.looking
+	dec, at, looking := e.dec, e.placed, e.unplaced()
 	e.mu.RUnlock()
 	return dec.Clock(e.sessions, from, to, at, looking)
 }
@@ -296,7 +301,7 @@ func (e *Engine) Clock(from, to time.Time) (turns []decide.Turn, profile int) {
 // device is.
 func (e *Engine) Timed() (some, looking bool) {
 	e.mu.RLock()
-	dec, looking := e.dec, e.looking
+	dec, looking := e.dec, e.unplaced()
 	e.mu.RUnlock()
 	return dec.Timed(), looking
 }
@@ -475,8 +480,10 @@ func (e *Engine) notifyLocked() {
 
 // waitingLocked reports whether tunnel id is expected soon. e.mu is held.
 func (e *Engine) waitingLocked(id string, now time.Time) bool {
-	until, ok := e.waiting[id]
-	return ok && (until.IsZero() || now.Before(until))
+	if until, ok := e.waiting[id]; ok && (until.IsZero() || now.Before(until)) {
+		return true
+	}
+	return e.unplaced() && e.tunnels[id] == nil && e.dec.Lifts(id)
 }
 
 // SetResolvers names resolver addresses that exist only inside the
@@ -604,16 +611,67 @@ func (e *Engine) LookingHome() {
 	e.mu.Unlock()
 }
 
+// SetLast says where the device was when Snake ran last: the key of a saved router, "" for
+// none. Call it before the first HomeKnown.
+func (e *Engine) SetLast(at string) {
+	e.mu.Lock()
+	e.last = &at
+	e.mu.Unlock()
+}
+
 // HomeKnown is SetHome once the network was looked at. Rules in Hiss that start
 // when the device comes to a network or leaves it go by this: SetHome also has ""
 // while nobody knows yet. What they set is there before any connection is decided
 // by the new place.
-func (e *Engine) HomeKnown(at string, routes map[string]RouterRoute) {
+//
+// It gives back which policies they turn on or off and in which profile, for the caller
+// to do. Until those to turn on are on (Turned), it counts as not known where the
+// device is, so that nothing goes out past them.
+func (e *Engine) HomeKnown(at string, routes map[string]RouterRoute) (turns []decide.Turn, profile int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.dec.Joined(e.sessions, e.placed, at)
+	from := e.placed
+	turns, profile = e.dec.Joined(e.sessions, from, at)
+	if e.last != nil {
+		// What rules set is not kept, so for that the device comes from nowhere. The
+		// switches of the policies are as they were left.
+		from, e.last = *e.last, nil
+		turns, profile = e.dec.Joined(decide.NewSessions(), from, at)
+	}
+	if from != at {
+		e.turned = slices.DeleteFunc(e.turned, func(id int) bool {
+			return slices.ContainsFunc(turns, func(t decide.Turn) bool { return t.ID == id })
+		})
+	}
+	for _, t := range turns {
+		if t.On && !slices.Contains(e.turned, t.ID) { // also one that is on: it may be about to go off
+			e.turned = append(e.turned, t.ID)
+		}
+	}
 	e.placed, e.looking = at, false
 	e.setHomeLocked(at, routes)
+	return turns, profile
+}
+
+// unplaced: it counts as not known where the device is. e.mu is held.
+func (e *Engine) unplaced() bool { return e.looking || len(e.turned) > 0 }
+
+// Placed is the last known place, as At; known false: it is being looked for.
+func (e *Engine) Placed() (at string, known bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.placed, !e.unplaced()
+}
+
+// Turned says that what HomeKnown gave back is done, and that the ways for it are there
+// (SetHome).
+func (e *Engine) Turned() {
+	e.mu.Lock()
+	if len(e.turned) > 0 {
+		e.turned = nil
+		e.notifyLocked()
+	}
+	e.mu.Unlock()
 }
 
 // Pause is a pause of routing: until Until (zero: until resumed), every
@@ -839,7 +897,7 @@ func (e *Engine) planNow(f decide.Flow, opening bool) route {
 
 func (e *Engine) planLocked(f decide.Flow, opening bool) route {
 	f.Near = e.Near(f.Dst)
-	f.At, f.Unplaced = e.at, e.looking
+	f.At, f.Unplaced = e.at, e.unplaced()
 	paused := e.pause.Active(time.Now())
 	f.Sessions, f.Opening, f.KillOnly = e.sessions, opening, paused
 	// A connection to a device on the network this one is connected to
@@ -972,7 +1030,7 @@ func (e *Engine) routeLocked(v decide.Verdict, dst netip.Addr) route {
 			r.via = "router:" + rr.Name
 			r.v.RouterTunnelName = rr.TunnelName
 			r.direct, r.directName = rr.Direct, raceName(rr.Direct, rr.Name)
-		case v.KillSwitch:
+		case v.KillSwitch, slices.Contains(e.turned, v.Policy): // its ways are only made once it is on
 			r.via = "block"
 			r.lost = v.RouterPolicy
 		default:
@@ -1973,7 +2031,7 @@ func (e *Engine) noSuchName(app config.App, name string) (v decide.Verdict, no b
 	look := func(f decide.Flow) {
 		e.mu.RLock()
 		defer e.mu.RUnlock()
-		f.At, f.Unplaced, f.Sessions = e.at, e.looking, e.sessions
+		f.At, f.Unplaced, f.Sessions = e.at, e.unplaced(), e.sessions
 		paused := e.pause.Active(time.Now())
 		v, no = decide.Verdict{}, false
 		if !paused {
@@ -2270,7 +2328,7 @@ func (e *Engine) learn(app config.App, known *names, server netip.AddrPort, a an
 		rec.Answers = append(rec.Answers, addr.String())
 	}
 	e.mu.RLock()
-	dec, at, looking, pause := e.dec, e.at, e.looking, e.pause
+	dec, at, looking, pause := e.dec, e.at, e.unplaced(), e.pause
 	e.mu.RUnlock()
 	if paused := pause.Active(time.Now()); !paused || pause.KeepKill {
 		dec.Looked(e.sessions, app, at, looking, a.chain, a.addrs, paused)

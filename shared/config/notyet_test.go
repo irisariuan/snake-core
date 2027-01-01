@@ -19,7 +19,7 @@ func TestNotYet(t *testing.T) {
 	}{
 		{false, "a.example -> redirect(x.example, port: 8443)", "redirect"},
 		{false, "a.example -> redirect(x.example else y.example)", "redirect"},
-		{false, "on join(\"Home\") -> turn_off(\"X\")", "network"},
+		{false, "on join(\"Home\") -> turn_off(\"X\")", ""},
 		{false, "on join(\"Home\") -> set($v, 1)\nvar v = 0", ""},
 		{false, "a.example\n@place mitm {\n  a.example -> drop\n}", "MITM tab"},
 		{false, "a.example\n@place mitm {\n  a.example -> dropp\n}", "MITM tab"},

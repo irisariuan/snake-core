@@ -29,7 +29,7 @@ Calls marked **C** are also open to a paired device that manages this computer
 | `POST /v1/pause` | C | Lets everything go directly: `{"minutes": N}`, 0 until resumed |
 | `POST /v1/resume` | C | Ends the pause |
 | `GET /v1/config` | C | The settings, with their `revision`. While routing is stopped there is one only if this device syncs its policies (see below), as they may change then too |
-| `PUT /v1/config` | C | Replaces all settings. With `?revision=` it answers 409 if they changed since. Rules of a policy and its lists that contradict each other (version 2.1) are refused; with `?synced=1`, for what an app puts together from several devices, they are taken, and what both are for is blocked (`against` in a record's `verdict`). See "What is only on this device" |
+| `PUT /v1/config` | C | Replaces all settings. With `?revision=` it answers 409 if they changed since. Rules of a policy and its lists that contradict each other (version 2.1) are refused, and so is a rule that can never turn its policy on or off; with `?synced=1`, for what an app puts together from several devices, they are taken: what two rules contradict each other about is blocked (`against` in a record's `verdict`). See "What is only on this device" |
 | `GET /v1/policies` | C | The policies' switches |
 | `POST /v1/policies/{id}` | C | Switches one |
 | `POST /v1/tunnels/{id}/restart` | C | Restarts a tunnel |
