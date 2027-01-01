@@ -147,8 +147,9 @@ func (c *Config) EffectiveIn(p Policy, prof *Profile) Policy {
 // Ways are the policy as it routes (EffectiveIn) in each of the profiles it
 // is on in, and without one where its own switch is on: one for each exit it
 // has there. It is never empty.
-func (c *Config) Ways(p Policy) []Policy {
-	ids := c.exitsOn(p)
+func (c *Config) Ways(p Policy) []Policy { return c.ways(p, c.exitsOn(p, false)) }
+
+func (c *Config) ways(p Policy, ids []exitUse) []Policy {
 	out := make([]Policy, len(ids))
 	for i, w := range ids {
 		out[i] = c.EffectiveIn(p, w.prof)
@@ -161,7 +162,8 @@ type exitUse struct {
 	prof *Profile // one that has it
 }
 
-func (c *Config) exitsOn(p Policy) []exitUse {
+// exitsOn are the exits that Ways goes by; all: also those of the profiles that it is off in.
+func (c *Config) exitsOn(p Policy, all bool) []exitUse {
 	var out []exitUse
 	add := func(prof *Profile) {
 		id := p.ExitIn(prof)
@@ -169,11 +171,11 @@ func (c *Config) exitsOn(p Policy) []exitUse {
 			out = append(out, exitUse{id, prof})
 		}
 	}
-	if p.Enabled {
+	if p.Enabled || all {
 		add(nil)
 	}
 	for i := range c.Profiles {
-		if c.Profiles[i].Has(p.ID) {
+		if all || c.Profiles[i].Has(p.ID) {
 			add(&c.Profiles[i])
 		}
 	}
@@ -185,9 +187,16 @@ func (c *Config) exitsOn(p Policy) []exitUse {
 
 // ExitsOn are the ids of the exits that Ways goes by, in its order ("": the
 // policy's own settings).
-func (c *Config) ExitsOn(p Policy) []string {
-	var out []string
-	for _, u := range c.exitsOn(p) {
+func (c *Config) ExitsOn(p Policy) []string { return exitIDs(c.exitsOn(p, false)) }
+
+// AllWays is Ways with ExitsOn, for a policy that can be turned on in any profile.
+func (c *Config) AllWays(p Policy) ([]string, []Policy) {
+	ids := c.exitsOn(p, true)
+	return exitIDs(ids), c.ways(p, ids)
+}
+
+func exitIDs(all []exitUse) (out []string) {
+	for _, u := range all {
 		out = append(out, u.id)
 	}
 	return out

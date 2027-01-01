@@ -1051,9 +1051,10 @@ Rules are in version 2 if their first line is `@rules 2`. All others are in vers
 - From version 2.1 on `on join("Home")` and `on leave("Home")` turn policies on and off
   too. While Snake looks for the network, a policy that such a rule can turn on counts as
   on, and what it is for waits for its tunnel. A policy that goes out directly does not
-  count as on before the network is known. Snake remembers the last network, so these
-  rules also do their part when it starts somewhere else. A start on the same network
-  leaves the switches as they are.
+  count as on before the network is known. Snake remembers the last network, so the
+  switches also change when it starts somewhere else. What `set` does then stays as it
+  was: only `on join` starts. A start on the same network leaves the switches as they
+  are.
 - After sleep Snake waits up to a minute until it knows the network, then does what
   was due meanwhile, for the last 24 hours at most. What was due while Snake did not
   run is not done later: the computer was off, routing was stopped, or on a phone the

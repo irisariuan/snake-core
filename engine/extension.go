@@ -64,7 +64,7 @@ func (e *Engine) ask(f decide.Flow, look func(f decide.Flow), started func(strin
 func (e *Engine) Started(f decide.Flow, name string, all []extension.Start) {
 	e.mu.RLock()
 	dec := e.dec
-	f.At, f.Unplaced, f.Sessions = e.at, e.looking, e.sessions
+	f.At, f.Unplaced, f.Sessions = e.at, e.unplaced(), e.sessions
 	e.mu.RUnlock()
 	dec.Started(f, name, all)
 }

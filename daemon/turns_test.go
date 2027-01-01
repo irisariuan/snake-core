@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/router"
 	"github.com/irisariuan/snake-core/router/routertest"
@@ -37,7 +38,17 @@ func TestNetworkTurnsPolicies(t *testing.T) {
 		d.sys = sys
 		d.eng.LookingHome()
 		d.CheckHome(context.Background())
-		d.CheckHome(context.Background()) // what was saved meanwhile is in use
+		done := func() bool {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return !d.turning && len(d.turns) == 0
+		}
+		for range 500 {
+			if done() {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 		if got := d.Config().Policies[1].Enabled; got != on {
 			t.Errorf("at %+v it is on: %v", sys, got)
 		}

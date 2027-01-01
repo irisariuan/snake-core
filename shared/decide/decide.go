@@ -301,11 +301,13 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 	lifted := c.SwitchedOn()
 	for _, p := range c.Policies {
 		may := lifted[p.ID] && c.FolderOn(p)
-		if !c.MayRun(p) {
-			if !may {
-				continue
-			}
-			for _, w := range c.Ways(p) {
+		if !may && !c.MayRun(p) {
+			continue
+		}
+		exits, ways := c.ExitsOn(p), c.Ways(p)
+		if may {
+			exits, ways = c.AllWays(p)
+			for _, w := range ways {
 				for _, id := range w.Tunnels {
 					e.lifts[id] = true
 				}
@@ -318,7 +320,6 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 		if p.TakesNothing() && sitelist.Says(c.LinesInUse(p)) {
 			e.rests = append(e.rests, policy{p: p, own: own})
 		}
-		exits, ways := c.ExitsOn(p), c.Ways(p)
 		p = ways[0]
 		pol := policy{p: p, own: own, may: may, exit: exits[0], e: e}
 		limited := false
@@ -371,7 +372,7 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 				e.Unsupported = append(e.Unsupported, p.Name+": network("+strconv.Quote(n)+"): no saved router has this name, and other networks are not known yet. What it blocks is blocked on all of them")
 			}
 			for _, s := range pol.rules.Switches() {
-				if err := c.BadSwitch(p, s, ""); err != nil {
+				if err := c.BadSwitch(p, s, c.AwayProfiles()...); err != nil {
 					e.Unsupported = append(e.Unsupported, p.Name+": "+err.Error())
 				}
 			}

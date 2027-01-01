@@ -30,7 +30,7 @@ func (e *Engine) SetMITM(m *mitm.Proxy) {
 	m.Sessions = e.sessions
 	m.Network = func(name string) (hiss.Value, bool) {
 		e.mu.RLock()
-		dec, at, looking := e.dec, e.at, e.looking
+		dec, at, looking := e.dec, e.at, e.unplaced()
 		e.mu.RUnlock()
 		return dec.OnNetwork(at, looking, name)
 	}

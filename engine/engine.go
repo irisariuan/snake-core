@@ -292,7 +292,7 @@ func (e *Engine) Now() time.Time {
 // gives back which policies they turn on or off, and in which profile.
 func (e *Engine) Clock(from, to time.Time) (turns []decide.Turn, profile int) {
 	e.mu.RLock()
-	dec, at, looking := e.dec, e.placed, e.looking
+	dec, at, looking := e.dec, e.placed, e.unplaced()
 	e.mu.RUnlock()
 	return dec.Clock(e.sessions, from, to, at, looking)
 }
@@ -301,7 +301,7 @@ func (e *Engine) Clock(from, to time.Time) (turns []decide.Turn, profile int) {
 // device is.
 func (e *Engine) Timed() (some, looking bool) {
 	e.mu.RLock()
-	dec, looking := e.dec, e.looking
+	dec, looking := e.dec, e.unplaced()
 	e.mu.RUnlock()
 	return dec.Timed(), looking
 }
@@ -433,7 +433,7 @@ func (e *Engine) Set(dec *decide.Engine, tunnels map[string]Tunnel) {
 	e.set(func() {
 		e.dec, e.tunnels = dec, tunnels
 		if len(e.turned) > 0 && !slices.ContainsFunc(e.turned, func(id int) bool { return !dec.On(id, e.placed) }) {
-			e.turned, e.looking = nil, false
+			e.turned = nil
 		}
 	})
 	go e.endLed()
@@ -488,7 +488,7 @@ func (e *Engine) waitingLocked(id string, now time.Time) bool {
 	if until, ok := e.waiting[id]; ok && (until.IsZero() || now.Before(until)) {
 		return true
 	}
-	return e.looking && e.tunnels[id] == nil && e.dec.Lifts(id)
+	return e.unplaced() && e.tunnels[id] == nil && e.dec.Lifts(id)
 }
 
 // SetResolvers names resolver addresses that exist only inside the
@@ -635,17 +635,13 @@ func (e *Engine) SetLast(at string) {
 func (e *Engine) HomeKnown(at string, routes map[string]RouterRoute) (turns []decide.Turn, profile int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	from, same := e.placed, false
+	from := e.placed
+	turns, profile = e.dec.Joined(e.sessions, from, at)
 	if e.last != nil {
-		// What rules set is not kept, so they hear of the network that the device is
-		// still on. The policies that they turn on or off are as they were left.
-		if same = *e.last == at; !same {
-			from = *e.last
-		}
-		e.last = nil
-	}
-	if turns, profile = e.dec.Joined(e.sessions, from, at); same {
-		turns = nil
+		// What rules set is not kept, so for that the device comes from nowhere. The
+		// switches of the policies are as they were left.
+		from, e.last = *e.last, nil
+		turns, profile = e.dec.Joined(decide.NewSessions(), from, at)
 	}
 	if from != at {
 		e.turned = slices.DeleteFunc(e.turned, func(id int) bool {
@@ -657,23 +653,26 @@ func (e *Engine) HomeKnown(at string, routes map[string]RouterRoute) (turns []de
 			e.turned = append(e.turned, t.ID)
 		}
 	}
-	e.placed, e.looking = at, len(e.turned) > 0
+	e.placed, e.looking = at, false
 	e.setHomeLocked(at, routes)
 	return turns, profile
 }
+
+// unplaced: it counts as not known where the device is. e.mu is held.
+func (e *Engine) unplaced() bool { return e.looking || len(e.turned) > 0 }
 
 // Placed is the last known place, as At; known false: it is being looked for.
 func (e *Engine) Placed() (at string, known bool) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return e.placed, !e.looking
+	return e.placed, !e.unplaced()
 }
 
 // Turned says that what HomeKnown gave back is done.
 func (e *Engine) Turned() {
 	e.mu.Lock()
 	if len(e.turned) > 0 {
-		e.turned, e.looking = nil, false
+		e.turned = nil
 		e.notifyLocked()
 	}
 	e.mu.Unlock()
@@ -902,7 +901,7 @@ func (e *Engine) planNow(f decide.Flow, opening bool) route {
 
 func (e *Engine) planLocked(f decide.Flow, opening bool) route {
 	f.Near = e.Near(f.Dst)
-	f.At, f.Unplaced = e.at, e.looking
+	f.At, f.Unplaced = e.at, e.unplaced()
 	paused := e.pause.Active(time.Now())
 	f.Sessions, f.Opening, f.KillOnly = e.sessions, opening, paused
 	// A connection to a device on the network this one is connected to
@@ -1035,7 +1034,7 @@ func (e *Engine) routeLocked(v decide.Verdict, dst netip.Addr) route {
 			r.via = "router:" + rr.Name
 			r.v.RouterTunnelName = rr.TunnelName
 			r.direct, r.directName = rr.Direct, raceName(rr.Direct, rr.Name)
-		case v.KillSwitch:
+		case v.KillSwitch, slices.Contains(e.turned, v.Policy): // its ways are only made once it is on
 			r.via = "block"
 			r.lost = v.RouterPolicy
 		default:
@@ -2036,7 +2035,7 @@ func (e *Engine) noSuchName(app config.App, name string) (v decide.Verdict, no b
 	look := func(f decide.Flow) {
 		e.mu.RLock()
 		defer e.mu.RUnlock()
-		f.At, f.Unplaced, f.Sessions = e.at, e.looking, e.sessions
+		f.At, f.Unplaced, f.Sessions = e.at, e.unplaced(), e.sessions
 		paused := e.pause.Active(time.Now())
 		v, no = decide.Verdict{}, false
 		if !paused {
@@ -2333,7 +2332,7 @@ func (e *Engine) learn(app config.App, known *names, server netip.AddrPort, a an
 		rec.Answers = append(rec.Answers, addr.String())
 	}
 	e.mu.RLock()
-	dec, at, looking, pause := e.dec, e.at, e.looking, e.pause
+	dec, at, looking, pause := e.dec, e.at, e.unplaced(), e.pause
 	e.mu.RUnlock()
 	if paused := pause.Active(time.Now()); !paused || pause.KeepKill {
 		dec.Looked(e.sessions, app, at, looking, a.chain, a.addrs, paused)

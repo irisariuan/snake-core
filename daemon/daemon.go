@@ -153,10 +153,10 @@ type Daemon struct {
 	// sessions keeps what rules with ttl=-1 decided (sessions.go).
 	sessions *sessionsFile
 
-	// turns are policies that a change of the network turns on or off. turning is held
-	// while that is done, before mu; with it placed is what lastPlace has.
-	turns   dueTurns
-	turning sync.Mutex
+	// turns are policies that a change of the network turns on or off, by the profile,
+	// and turning says that it is being done. placed is what lastPlace has.
+	turns   map[int][]decide.Turn
+	turning bool
 	placed  string
 
 	homeKick chan struct{}

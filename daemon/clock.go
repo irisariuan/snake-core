@@ -108,19 +108,14 @@ type clockWatch struct {
 	since time.Time // it slept until then; zero: it did not
 	woke  bool
 
-	dueTurns
-}
-
-// dueTurns are policies to turn on or off that could not be saved yet: they are tried
-// again.
-type dueTurns struct {
+	// turns could not be saved yet: they are tried again.
 	turns   []decide.Turn
 	profile int
 	again   time.Time
 }
 
 // wait adds turns to those that are not done. The newer one counts.
-func (w *dueTurns) wait(turns []decide.Turn, profile int) {
+func (w *clockWatch) wait(turns []decide.Turn, profile int) {
 	if len(turns) == 0 {
 		return
 	}

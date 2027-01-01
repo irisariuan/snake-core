@@ -347,3 +347,33 @@ func TestSwitches(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// The exit that a policy has in the running profile counts, also where it is off so far.
+func TestSwitchesExits(t *testing.T) {
+	c := config.Default()
+	c.Routers = []config.Router{{Key: "k", Name: "Home"}, {Key: "o", Name: "Office"}}
+	c.Tunnels = []config.Tunnel{{ID: "t", Type: config.TypeWireGuard}, {ID: "h", Type: config.TypeWireGuard}}
+	c.Exits = []config.Exit{{ID: "t", Name: "t", Kind: config.ExitTunnels, Tunnels: []string{"t"}}, {ID: "h", Name: "h", Kind: config.ExitTunnels, Tunnels: []string{"h"}}, {ID: "d", Name: "d", Kind: config.ExitDirect}}
+	c.Policies = []config.Policy{
+		{ID: 1, Name: "switches", Exit: "t", Enabled: true, Domains: []string{"@rules 2.1", `on leave("Home") -> turn_on("VPN")`}},
+		{ID: 2, Name: "VPN", Exit: "t", Enabled: true, Domains: []string{"@rules 2.1", "a.example"}},
+	}
+	c.Profiles = []config.Profile{{ID: 1, Name: "p", Policies: []int{1}, Exits: map[int]string{2: "h"}}}
+	c.DefaultProfile, c.ProfileSwitches = 1, true
+	e := New(c, nil)
+	if v := e.Decide(Flow{Names: []string{"a.example"}, Network: "tcp", Port: 443, Unplaced: true}); !slices.Equal(v.Tunnels, []string{"h"}) || !e.Lifts("h") {
+		t.Errorf("%+v", v)
+	}
+	for _, to := range []string{"", "o"} {
+		if got, prof := e.Joined(NewSessions(), "k", to); prof != 1 || !slices.Equal(got, []Turn{{2, true}}) {
+			t.Errorf("to %q: %v", to, got)
+		}
+	}
+	if err := RefuseSave(c, config.Default()); err != nil {
+		t.Error(err)
+	}
+	c.Profiles[0].Exits[2] = "d"
+	if got, _ := New(c, nil).Joined(NewSessions(), "k", ""); len(got) != 0 || RefuseSave(c, config.Default()) == nil {
+		t.Error("it is turned on where it goes out directly", got)
+	}
+}

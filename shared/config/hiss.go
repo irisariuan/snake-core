@@ -233,30 +233,60 @@ func (c *Config) Switches(p Policy) []ruleset.Switch {
 	if !net || !turns {
 		return nil
 	}
-	d, _ := ruleset.CompileHiss(hissText(p.Domains), nil)
+	text := hissText(p.Domains)
+	key := sha256.Sum256([]byte(text))
+	switchesOf.Lock()
+	defer switchesOf.Unlock()
+	if out, ok := switchesOf.m[key]; ok {
+		return out
+	}
+	d, _ := ruleset.CompileHiss(text, nil)
+	if switchesOf.m == nil || len(switchesOf.m) >= 16 {
+		switchesOf.m = map[[sha256.Size]byte][]ruleset.Switch{}
+	}
+	switchesOf.m[key] = d.Switches()
 	return d.Switches()
 }
 
+// switchesOf keeps what Switches found, by the text: it is asked for at each save and each
+// change of the network, and a long text takes a second.
+var switchesOf struct {
+	sync.Mutex
+	m map[[sha256.Size]byte][]ruleset.Switch
+}
+
 // BadSwitch says what is wrong with a rule that turns a policy on or off when the network
-// changes. at is where the device then is, as in PlaceOf. Such a rule does nothing.
-func (c *Config) BadSwitch(p Policy, s ruleset.Switch, at string) error {
+// changes. Such a rule does nothing. profs are the profiles that can run then, away from
+// all saved routers (nil: none does); there are none if the device is at a router.
+//
+// Away needs no proof, so a policy that goes out directly there is not turned on by it.
+func (c *Config) BadSwitch(p Policy, s ruleset.Switch, profs ...*Profile) error {
 	id, n := c.PolicyNamed(s.Policy)
 	switch {
 	case n != 1: // decide.New tells
 	case id == p.ID && !s.On:
 		return fmt.Errorf("a policy cannot turn itself off when the network changes, as it could not turn itself on again: write this rule in another policy than %q", s.Policy)
 	case s.On && s.Leave:
-		i := slices.IndexFunc(c.Policies, func(p Policy) bool { return p.ID == id })
-		if c.direct(c.Policies[i], at) {
+		to := c.Policies[slices.IndexFunc(c.Policies, func(p Policy) bool { return p.ID == id })]
+		if slices.ContainsFunc(profs, func(prof *Profile) bool {
+			a := c.PlaceOf(c.EffectiveIn(to, prof), "").Action
+			return a == ActionDirect || a == PlaceRouterDecides
+		}) {
 			return fmt.Errorf("on leave(...) cannot turn on %q, which goes out directly: whoever keeps your router from answering could turn it on", s.Policy)
 		}
 	}
 	return nil
 }
 
-func (c *Config) direct(p Policy, at string) bool {
-	a := c.PlaceOf(c.Effective(p), at).Action
-	return a == ActionDirect || a == PlaceRouterDecides
+// AwayProfiles are the profiles that can run away from all saved routers, nil for none.
+func (c *Config) AwayProfiles() (out []*Profile) {
+	for i := range c.Profiles {
+		out = append(out, &c.Profiles[i])
+	}
+	if _, ok := c.Profile(c.DefaultProfile); !ok {
+		out = append(out, nil)
+	}
+	return out
 }
 
 // noTurns refuses rules that turn policies on or off where others write them.

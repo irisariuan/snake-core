@@ -40,7 +40,7 @@ func compileHiss(c *config.Config, p config.Policy, asn ASNPrefixes) (d *ruleset
 func RefuseSave(c, was *config.Config) error {
 	bad := func(c *config.Config, p config.Policy) error {
 		for _, s := range c.Switches(p) {
-			if err := c.BadSwitch(p, s, ""); err != nil {
+			if err := c.BadSwitch(p, s, c.AwayProfiles()...); err != nil {
 				return fmt.Errorf("policy %q: %w", p.Name, err)
 			}
 		}
@@ -163,10 +163,14 @@ func (e *Engine) Joined(s *Sessions, from, to string) (out []Turn, profile int) 
 		return nil, profile
 	}
 	on, seen := map[int]bool{}, map[int]bool{} // see Clock
+	var away []*config.Profile                 // see BadSwitch
+	if to == "" {
+		away = []*config.Profile{prof}
+	}
 	tell := func(p *policy, at string, join bool) {
 		for _, t := range p.rules.Joined(s, p.p.ID, e.routerName[at], join) {
 			id, n := e.cfg.PolicyNamed(t.Policy)
-			if n == 1 && e.cfg.BadSwitch(p.p, ruleset.Switch{Turn: t, Leave: !join}, to) == nil {
+			if n == 1 && e.cfg.BadSwitch(p.p, ruleset.Switch{Turn: t, Leave: !join}, away...) == nil {
 				on[id] = on[id] || t.On
 			}
 		}
