@@ -1028,6 +1028,10 @@ Rules are in version 2 if their first line is `@rules 2`. All others are in vers
 - A rule list in version 2.1 can have such a block too, or only MITM rules, below the line
   `@place mitm`. They count for each policy that uses the list as if they stood in its own
   text, also for one in version 2 that has a MITM tab.
+- In version 2.1 `then` can stand behind `run(...)`: what follows is done once the
+  extension has answered and did not block, also if it changed nothing. It is left out if
+  the extension fails, takes too long, is switched off or has no such function. One that
+  only watches has succeeded when it answered, whatever it would have done.
 - Lists of MITM rules alone stay in version 1. A policy in version 2 cannot use them.
 - The MITM tab of a policy from a followed router stays in version 1 as long as the
   router's rules are.

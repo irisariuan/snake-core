@@ -99,6 +99,16 @@ func (o *Options) started(r *content.Rule, all []extension.Start) {
 	}
 }
 
+// succeeded: the extension of a line answered and does not block, so what stands behind
+// then in its line counts.
+func (x *Exchange) succeeded(r *content.Rule) {
+	content.Succeeded(r, func(f *content.Rule) {
+		if f != r { // what the extension did is told by ran
+			x.hit(f)
+		}
+	})
+}
+
 // ask asks the extension of a line about m, whose body is read before if there
 // is one to ask. ok: it answered and does not block.
 func (x *Exchange) ask(r *content.Rule, m *extension.Message, b *heldBody) (c extension.Change, ok, blocked bool) {
@@ -153,6 +163,9 @@ func (x *Exchange) askRequest(req *http.Request, host string) (blocked bool) {
 	defer b.pass()
 	m = extension.Clean(m)
 	for _, r := range rules {
+		if r.Waits() {
+			continue // what it stands behind did not succeed
+		}
 		c, ok, blocked := x.ask(r, &m, b)
 		switch {
 		case blocked:
@@ -162,6 +175,7 @@ func (x *Exchange) askRequest(req *http.Request, host string) (blocked bool) {
 		case c.Reply:
 			x.reply = answerOf(c)
 			x.ran(r, content.Fake, nil)
+			x.succeeded(r)
 			return false
 		}
 		now, changed := c.Message, false
@@ -200,6 +214,7 @@ func (x *Exchange) askRequest(req *http.Request, host string) (blocked bool) {
 		if x.method = req.Method; changed {
 			x.ran(r, content.Replace, nil)
 		}
+		x.succeeded(r)
 		m = now
 	}
 	return false
@@ -223,6 +238,9 @@ func (x *Exchange) askAnswer(resp *http.Response, host string) (blocked bool) {
 	}
 	m = extension.Clean(m)
 	for _, r := range rules {
+		if r.Waits() {
+			continue
+		}
 		c, ok, blocked := x.ask(r, &m, b)
 		if blocked {
 			return true
@@ -266,6 +284,7 @@ func (x *Exchange) askAnswer(resp *http.Response, host string) (blocked bool) {
 		if changed {
 			x.ran(r, content.Replace, nil)
 		}
+		x.succeeded(r)
 		m = now
 	}
 	return false

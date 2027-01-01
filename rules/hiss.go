@@ -140,19 +140,14 @@ func checkHiss(text string, o Options) Result {
 		d, errs = ruleset.CompileHissWith([]string{text}, nil, o.Names)
 		set = d.Set()
 	}
-	if len(errs) == 0 {
-		if err := config.NotYet(text, set, place); err != nil {
+	if len(errs) == 0 && place == hiss.Interception {
+		if err := config.Elsewhere(text); err != nil {
 			errs = []error{err}
 		}
 	}
 	sets = append(sets, set)
 	if place == hiss.Connections && config.IsNewer(text) { // it has the MITM rules too
 		d, more := interception.CompileWith([]string{text}, nil, o.Names)
-		if len(more) == 0 {
-			if err := config.NotYet("", d.Set(), hiss.Connections); err != nil {
-				more = []error{err}
-			}
-		}
 		told := map[string]bool{}
 		for _, err := range errs {
 			told[errAt(err)] = true
