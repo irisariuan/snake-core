@@ -922,13 +922,14 @@ type TunnelStatus struct {
 // "exits" config.Config.Exits and UseExits,
 // "hiss" rules in version 2 in config.Policy.Domains and RuleList.Domains, and
 // POST /v1/rules/format and /v1/rules/convert, "hiss_mitm" them in
-// config.Policy.MITM, "hiss_extensions" the line use ... from extension in both,
+// config.Policy.MITM, and "hiss_extensions" the line use ... from extension in both:
+// that one is not said before all of version 2.1 is here, as the apps offer it then,
 // "colours" POST /v1/colours,
 // "browser" POST /v1/browser, "browser_pages" its reports and
 // GET /v1/browser/pages,
 // "only_here" config.Policy.OnlyHere, RulesHere and the marks of the same name,
 // and "changes" in "parsed" of /v1/mitm/live/{id}.
-var features = []string{"country", "selection", "selection_speed", "dns_protocol", "own_dns", "dns_lists", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "mitm_requests", "policy_mitm", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "mitm_rewrite_site", "site_groups", "named_stars", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists", "mitm_try", "extensions_cloud", "mitm_auto", "exits", "browser", "browser_pages", "only_here", "mitm_accept", "extensions_test", "extensions_watch", "extensions_timer", "extensions_websocket", "hiss", "hiss_mitm", "hiss_extensions", "colours"}
+var features = []string{"country", "selection", "selection_speed", "dns_protocol", "own_dns", "dns_lists", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "mitm_requests", "policy_mitm", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "mitm_rewrite_site", "site_groups", "named_stars", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists", "mitm_try", "extensions_cloud", "mitm_auto", "exits", "browser", "browser_pages", "only_here", "mitm_accept", "extensions_test", "extensions_watch", "extensions_timer", "extensions_websocket", "hiss", "hiss_mitm", "colours"}
 
 // Status is the daemon's state.
 type Status struct {
