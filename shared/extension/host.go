@@ -3,6 +3,7 @@ package extension
 import (
 	"cmp"
 	"encoding/json"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -95,6 +96,9 @@ type known struct {
 	// of has one for messages, one for connections, as they run apart, and
 	// one for what nobody waits for: that must not stop the others.
 	of [3]health
+	// each is for the functions that the code declares, each by itself: one
+	// that works must not hide that another one hangs each time.
+	each map[string]*health
 	doors
 }
 
@@ -141,7 +145,7 @@ func (h *Host) Set(all []Source) {
 		}
 		k := h.have[key]
 		if k == nil || k.Code != s.Code {
-			k = &known{lacks: map[string]bool{}}
+			k = &known{lacks: map[string]bool{}, each: map[string]*health{}}
 			k.wishes, _ = Wishes(s.Code)
 			k.declares, _ = Declares(s.Code)
 		}
@@ -212,7 +216,11 @@ func (h *Host) State(name string) State {
 	if k == nil {
 		return s
 	}
-	for _, one := range k.of {
+	all := []*health{&k.of[0], &k.of[1], &k.of[2]}
+	for _, name := range slices.Sorted(maps.Keys(k.each)) {
+		all = append(all, k.each[name])
+	}
+	for _, one := range all {
 		if one.until.After(h.now()) && one.until.After(s.Paused) {
 			s.Paused = one.until
 		}
@@ -276,10 +284,20 @@ func (h *Host) Ready(name, function string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	k := h.have[match.ExtensionKey(name)]
-	if err := h.asks(k, function); err != nil {
+	if err := h.asks(k, question{Function: function}); err != nil {
 		return err
 	}
 	return nil
+}
+
+func (k *known) healthOf(q question) *health {
+	if q.Function != OnCall {
+		return &k.of[healthOf(q.Function)]
+	}
+	if k.each[q.declared] == nil {
+		k.each[q.declared] = &health{}
+	}
+	return k.each[q.declared]
 }
 
 // healthOf is the place of a function in known.of.
@@ -481,7 +499,7 @@ func (h *Host) ask(name string, only uint64, q question, counts bool, read func(
 	h.mu.Lock()
 	k := h.have[match.ExtensionKey(name)]
 	watched = k != nil && k.watching()
-	if err := h.asks(k, q.Function); err != nil {
+	if err := h.asks(k, q); err != nil {
 		h.mu.Unlock()
 		return watched, err
 	}
@@ -509,7 +527,7 @@ func (h *Host) ask(name string, only uint64, q question, counts bool, read func(
 		h.mu.Unlock()
 		return watched, missing().Err // taken away meanwhile
 	}
-	tell := counts && h.count(k, q.Function, &k.of[healthOf(q.Function)], r, err)
+	tell := counts && h.count(k, q.Function, k.healthOf(q), r, err)
 	h.mu.Unlock()
 	if tell && h.paused != nil {
 		h.paused(name, err)
@@ -524,19 +542,23 @@ func (h *Host) ask(name string, only uint64, q question, counts bool, read func(
 // leaves room for what it adds.
 func tooLarge(q question) *Error {
 	if len(q.Head) > headLimit/2 {
+		if q.Function == OnCall {
+			return &Error{Kind: Large, Message: "the rule gives it more text than a function can get"}
+		}
 		return &Error{Kind: Large, Message: "the message has too many headers for an extension"}
 	}
 	return nil
 }
 
 // asks says why k is not asked, or nil.
-func (h *Host) asks(k *known, function string) *Error {
+func (h *Host) asks(k *known, q question) *Error {
+	function := q.Function
 	switch {
 	case k == nil:
 		return missing().Err
 	case k.id == 0:
 		return &Error{Kind: NotAllowed, Message: "it is not allowed on this device yet"}
-	case k.of[healthOf(function)].until.After(h.now()):
+	case k.healthOf(q).until.After(h.now()):
 		return &Error{Kind: Paused, Message: "it is paused, as it failed several times"}
 	case k.lacks[function], changes([]string{function}) && len(k.Functions) > 0 && !slices.Contains(k.Functions, function):
 		return noFunction(function)

@@ -569,7 +569,7 @@ func (b *bench) declared(name, of, args string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var raw []any
+	var raw [][]any // nil for what is left out
 	if err := json.Unmarshal([]byte(args), &raw); err != nil {
 		return nil, err
 	}
@@ -579,8 +579,8 @@ func (b *bench) declared(name, of, args string) (any, error) {
 	given := make([]Given, len(d.Params))
 	for i, p := range d.Params {
 		switch {
-		case i < len(raw):
-			g, ok := testGiven(p, raw[i])
+		case i < len(raw) && len(raw[i]) == 1:
+			g, ok := testGiven(p, raw[i][0])
 			if !ok {
 				return nil, fmt.Errorf("%s: %s cannot be this. Write it as the function gets it: a time as \"22:30\", a duration in milliseconds, a speed in bytes a second", d.Name, p.Name)
 			}
@@ -614,7 +614,7 @@ func (b *bench) declared(name, of, args string) (any, error) {
 // testGiven is forScript the other way round.
 func testGiven(p hiss.DeclaredParam, raw any) (out Given, ok bool) {
 	if raw == nil {
-		return nil, p.Type.None
+		return nil, p.Default == nil && (p.Left || p.Type.None)
 	}
 	all, list := raw.([]any)
 	if !list {

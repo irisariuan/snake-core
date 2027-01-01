@@ -7,6 +7,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -35,7 +36,7 @@ const (
 	// text that goes with one, in letters. aMinute is for all calls.
 	startsMost = 4
 	startText  = 200
-	// answerText is the longest text a declared function answers with, in bytes.
+	// answerText is the longest text a declared function answers with, in letters.
 	answerText = 1024
 )
 
@@ -61,7 +62,7 @@ type Called struct {
 var taken = strings.Fields(`await break case catch class const continue debugger default delete do else enum
 	export extends false finally for function if implements import in instanceof interface let new null package
 	private protected public return static super switch this throw true try typeof var void while with yield
-	arguments eval escape unescape undefined log storage shared start network send`)
+	arguments constructor eval escape unescape undefined log notes reply storage shared start network send`)
 
 var declareLine = regexp.MustCompile(`^//[ \t]*@(function|trigger)(?:[ \t]+(.*))?$`)
 
@@ -77,7 +78,7 @@ func Declares(code string) (out []*hiss.Declared, err *Error) {
 		d, bad := hiss.Declare(m[2], m[1] == "trigger")
 		switch {
 		case bad != nil:
-		case slices.Contains(functions, d.Name):
+		case !d.Trigger && slices.Contains(functions, d.Name):
 			bad = fmt.Errorf("Snake calls the function %s by itself: choose another name", d.Name)
 		case !d.Trigger && slices.Contains(taken, d.Name):
 			bad = fmt.Errorf("%s already means something in JavaScript or in Snake: choose another name", d.Name)
@@ -153,7 +154,7 @@ func callQuestion(d *hiss.Declared, c Connection, args []Given) (question, *Erro
 	for i, a := range args {
 		p := d.Params[i]
 		if len(a) == 0 {
-			if !p.Left && !p.Type.None {
+			if p.Default != nil || !p.Left && !p.Type.None {
 				return question{}, errGiven
 			}
 			q.Args = append(q.Args, nil)
@@ -176,7 +177,7 @@ func callQuestion(d *hiss.Declared, c Connection, args []Given) (question, *Erro
 			q.Args = append(q.Args, all[0])
 		}
 	}
-	return question{Function: OnCall, Head: encode(q)}, nil
+	return question{Function: OnCall, declared: d.Name, Head: encode(q)}, nil
 }
 
 // forScript is a value as a script gets it: a time as "22:30", a length of time
@@ -193,7 +194,7 @@ func forScript(v hiss.Value, k hiss.Kind) (any, bool) {
 	case hiss.Time:
 		return v.String(), true
 	case hiss.Long:
-		return v.Num * 1000, true
+		return v.Num * 1000, v.Num >= 0 // below is forever
 	}
 	return v.Num, true
 }
@@ -217,7 +218,7 @@ func readCalled(d *hiss.Declared, r reply) (v hiss.Value, _ *Error) {
 	case hiss.Number:
 		err = json.Unmarshal(g.Value, &v.Num)
 	case hiss.Text:
-		if err = json.Unmarshal(g.Value, &v.Text); len(v.Text) > answerText {
+		if err = json.Unmarshal(g.Value, &v.Text); utf8.RuneCountInString(v.Text) > answerText {
 			return hiss.Value{}, &Error{Kind: Answer, Message: fmt.Sprintf("the text it answered with is too long: at most %d letters", answerText)}
 		}
 	}
@@ -229,6 +230,8 @@ func readCalled(d *hiss.Declared, r reply) (v hiss.Value, _ *Error) {
 
 // Call asks a function that an extension declares for the rules. args are all that
 // it declares, in that order, with what goes there when a rule leaves one out.
+// Every error means that there is no answer, one of the kind NoFunction too: the
+// code can change after a rule was written.
 func (h *Host) Call(name, function string, c Connection, args []Given) (Called, error) {
 	return h.call(name, function, c, args, true)
 }
@@ -245,17 +248,17 @@ func (h *Host) call(name, function string, c Connection, args []Given, counts bo
 		h.mu.Unlock()
 		return Called{}, missing().Err
 	}
-	d := declared(k.declares, function, false)
+	d, watches := declared(k.declares, function, false), k.watching()
 	h.mu.Unlock()
 	if d == nil {
-		return Called{}, noFunction(short(function))
+		return Called{Watched: watches}, unasked(watches, noFunction(short(function)))
 	}
 	if h.zone.Load() != nil {
 		c.At(h.Here(h.now()))
 	}
 	q, bad := callQuestion(d, c, args)
 	if bad != nil {
-		return Called{}, bad
+		return Called{Watched: watches}, unasked(watches, bad)
 	}
 	q.Dry = !counts
 	var v hiss.Value
@@ -265,7 +268,11 @@ func (h *Host) call(name, function string, c Connection, args []Given, counts bo
 	})
 	if watched {
 		if err == nil && counts {
-			h.would(name, "answer "+d.Name+" with "+short(v.String())+" for "+c.site())
+			said := v.String()
+			if v.Kind == hiss.Text {
+				said = strconv.Quote(v.Text)
+			}
+			h.would(name, "answer "+d.Name+" with "+said+" for "+c.site())
 		}
 		return Called{Watched: true}, nil
 	}
@@ -273,6 +280,14 @@ func (h *Host) call(name, function string, c Connection, args []Given, counts bo
 		return Called{}, err
 	}
 	return Called{Value: v}, nil
+}
+
+// unasked is err, unless the extension only watches: that changes nothing.
+func unasked(watches bool, err *Error) error {
+	if watches {
+		return nil
+	}
+	return err
 }
 
 // started are the triggers that a call started, as far as their switches are on.
@@ -292,11 +307,13 @@ func (h *Host) started(name string, all []Start, watches bool) (out []Start) {
 			continue // only a process that was taken over
 		}
 		if k.starts++; k.starts > aMinute {
-			k.lose(h.now(), fmt.Sprintf("it started more than %d triggers in a minute: the others are lost", aMinute))
+			if k.starts == aMinute+1 { // not lose: that tells one thing a minute
+				k.write(Line{Time: h.now(), Text: fmt.Sprintf("it started more than %d triggers in a minute: the others are lost", aMinute), Problem: true})
+			}
 			break
 		}
 		if watches {
-			k.would(h, "start the trigger "+s.Trigger+" with "+s.Text)
+			k.would(h, "start the trigger "+s.Trigger+" with "+strconv.Quote(s.Text))
 			continue
 		}
 		out = append(out, s)
@@ -305,21 +322,29 @@ func (h *Host) started(name string, all []Start, watches bool) (out []Start) {
 }
 
 func startable(text string) bool {
-	return utf8.ValidString(text) && utf8.RuneCountInString(text) <= startText && !slices.ContainsFunc([]rune(text), unicode.IsControl)
+	return utf8.ValidString(text) && utf8.RuneCountInString(text) <= startText && !strings.ContainsFunc(text, func(r rune) bool {
+		return unicode.In(r, unicode.Cc, unicode.Zl, unicode.Zp, unicode.Bidi_Control)
+	})
 }
 
-// start is what a script wants to start.
-func (d *desk) start(name, text string) error {
+// start is what a script wants to start, and whether it does. What is too much is
+// lost, and the log says so: a page that the text is from could otherwise make
+// the whole call fail.
+func (d *desk) start(name, text string) (bool, error) {
 	switch {
 	case !d.open || !traffic(d.function):
-		return errors.New("a trigger can only be started in connection, request, answer or websocket, while there is traffic of a device")
+		return false, errors.New("a trigger can only be started in connection, request, answer or websocket, while there is traffic of a device")
+	case !slices.Contains(d.access.Triggers, name):
+		return false, nil
 	case !startable(text):
-		return fmt.Errorf("the text of a trigger has %d letters at most, in one line", startText)
+		d.lost = fmt.Sprintf("a trigger was not started: its text has %d letters at most, in one line", startText)
+		return false, nil
 	case len(d.starts) >= startsMost:
-		return fmt.Errorf("one call can start %d triggers at most", startsMost)
+		d.lost = fmt.Sprintf("a trigger was not started: one call can start %d at most", startsMost)
+		return false, nil
 	}
 	d.starts = append(d.starts, Start{name, text})
-	return nil
+	return true, nil
 }
 
 // traffic says whether a function looks at what a device does now.

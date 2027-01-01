@@ -47,6 +47,9 @@ type question struct {
 	Head     []byte // a Connection or a Message, as JSON
 	Dry      bool   // nothing comes of what the script wants to have done
 	Body     *string
+	// declared is which function OnCall is for. Head says it too: this is only
+	// for the Host.
+	declared string
 }
 
 // reply is what came of it. Log is set with an error too.
@@ -330,6 +333,9 @@ func (s *script) ask(q question) (r reply) {
 		if r.Log, bad = s.log(limit, time.Now()); bad != nil {
 			err = bad
 		}
+	}
+	if s.desk.lost != "" && !q.Dry {
+		r.Log = append(r.Log, s.desk.lost)
 	}
 	if err != nil {
 		r.Head, r.Body = nil, nil

@@ -113,6 +113,8 @@ type desk struct {
 	sends  []send
 	calls  []call
 	starts []Start
+	// lost is what was not started, for the log.
+	lost string
 	// function is the one that is called.
 	function string
 	sites    *match.Set // of access.Sites, once it was needed
@@ -128,7 +130,7 @@ type layer struct {
 }
 
 func (d *desk) begin(function string) {
-	d.function, d.starts = function, nil
+	d.function, d.starts, d.lost = function, nil, ""
 	d.open, d.layers, d.sends, d.calls, d.size = true, map[string]*layer{}, nil, nil, 0
 }
 
@@ -303,13 +305,7 @@ func (d *desk) call(args []any) (any, error) {
 		}
 		return true, d.send(to, text(2))
 	case "start":
-		// Before the door, so that a mistake shows also while that is closed.
-		err := d.start(text(1), text(2))
-		if err == nil && !slices.Contains(d.access.Triggers, text(1)) {
-			d.starts = d.starts[:len(d.starts)-1]
-			return false, nil
-		}
-		return true, err
+		return d.start(text(1), text(2))
 	case "network":
 		return len(d.access.Sites) > 0, nil
 	case "fetch":

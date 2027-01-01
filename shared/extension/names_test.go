@@ -3,6 +3,7 @@ package extension
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +14,9 @@ func TestDeclares(t *testing.T) {
 	got, err := Declares("// @function over_limit(minutes: number = 60): boolean\r\n// @storage\n// @trigger lesson_done(subject: text)\n//@trigger begun()\nconst a = 1\n// @function late(): text")
 	if err != nil || len(got) != 3 || got[0].Name != "over_limit" || got[0].Trigger || !got[1].Trigger || got[2].Name != "begun" {
 		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := Wishes("// @trigger answer(a: text)\n// @trigger timer"); err != nil {
+		t.Error(err)
 	}
 	all, err := Wishes("// @function f(): text\n// @trigger lesson_done(subject: text)")
 	if err != nil || len(all) != 1 || all[0].Door != "trigger lesson_done" || !strings.Contains(all[0].Text(false), "“lesson_done”") {
@@ -30,6 +34,7 @@ func TestDeclares(t *testing.T) {
 		"// @function f(a: text)":                             "",
 		"// @function connection(): boolean":                  "by itself",
 		"// @function log(): boolean":                         "already means",
+		"// @function reply(): boolean":                       "already means",
 		"// @function delete(): boolean":                      "already means",
 		"// @function f(): text\n// @trigger f()":             "twice",
 		many("@function f%d(): text", functionsMost+1):        "16 functions",
@@ -63,6 +68,7 @@ function show(c, ...all) { return JSON.stringify([c.names, c.port, arguments.len
 function over(c, minutes) { storage.set("n", "1"); return n > minutes }
 function same(c, a) { return a }
 function bad(c, how) {
+  if (how === "fine") return 1;
   if (how === "text") return "1";
   if (how === "nan") return NaN;
   if (how === "async") return Promise.resolve(1);
@@ -89,7 +95,7 @@ function bad(c, how) {
 			}
 		}
 		for how, want := range map[string]Kind{"text": Answer, "nan": Answer, "async": Answer, "throw": Code, "nothing": Answer, "loop": Time} {
-			h.Connection("kids", c) // several failures in a row pause it
+			h.Call("kids", "bad", c, []Given{letters("fine")}) // several failures in a row pause it
 			if v, err := h.Call("kids", "bad", c, []Given{letters(how)}); KindOf(err) != want || !reflect.DeepEqual(v, Called{}) {
 				t.Errorf("%s: %+v %v", how, v, err)
 			}
@@ -97,8 +103,14 @@ function bad(c, how) {
 		if _, err := h.Call("kids", "same", c, []Given{letters(strings.Repeat("a", answerText+1))}); KindOf(err) != Answer {
 			t.Error(err)
 		}
+		if _, err := h.Call("kids", "same", c, []Given{letters(strings.Repeat("字", answerText))}); err != nil {
+			t.Error(err)
+		}
+		if _, err := h.Call("kids", "same", c, []Given{letters(strings.Repeat("a", headLimit))}); KindOf(err) != Large || !strings.Contains(err.Error(), "more text") {
+			t.Error(err)
+		}
 		// What does not fit the declaration.
-		for _, args := range [][]Given{{}, {nil}, {num(hiss.Number, 1)}, {letters("a"), letters("b")}, {{{Kind: hiss.Text}, {Kind: hiss.Text}}}} {
+		for _, args := range [][]Given{{}, {nil}, {num(hiss.Number, 1)}, {letters("a"), letters("b")}, {{{Kind: hiss.Text}, {Kind: hiss.Text}}}, {{{Kind: hiss.Text, List: []hiss.Value{}}}}} {
 			if _, err := h.Call("kids", "same", c, args); KindOf(err) != NoFunction {
 				t.Errorf("%v: %v", args, err)
 			}
@@ -120,7 +132,13 @@ function bad(c, how) {
 		if v, err := h.Call("kids", "same", c, []Given{letters("late")}); err != nil || !v.Watched || v.Value.Text != "" {
 			t.Errorf("%+v %v", v, err)
 		}
-		if !logged(h, "kids", "would answer same with")() {
+		if v, err := h.Call("kids", "gone", c, nil); err != nil || !v.Watched {
+			t.Errorf("%+v %v", v, err)
+		}
+		if v, err := h.Call("kids", "same", c, nil); err != nil || !v.Watched {
+			t.Errorf("%+v %v", v, err)
+		}
+		if !logged(h, "kids", "would answer same with \"late\"")() {
 			t.Error(h.Log("kids"))
 		}
 	})
@@ -151,6 +169,7 @@ function connection(c) {
   if (n === "answers wrong") { start("done"); return 5 }
   if (n === "long") start("done", "é".repeat(201));
   if (n === "lines") start("done", "a\nb");
+  if (n === "turned") start("done", "a\u202eb");
   if (n === "five") for (let i = 0; i < 5; i++) start("done");
   if (n === "other") start("nothing");
   if (n === "one") start("done", "é".repeat(200));
@@ -168,11 +187,20 @@ function f() { start("done"); return true }`
 		if v, err := ask("one"); err != nil || len(v.Starts) != 1 {
 			t.Errorf("%+v %v", v, err)
 		}
-		for n, want := range map[string]string{"fails": "x", "answers wrong": "must return", "long": "200 letters", "lines": "one line", "five": "4 triggers", "other": "@trigger nothing"} {
+		for n, want := range map[string]string{"fails": "x", "answers wrong": "must return", "other": "@trigger nothing"} {
 			ask("") // several failures in a row pause it
 			if v, err := ask(n); err == nil || !strings.Contains(err.Error(), want) || v.Starts != nil {
 				t.Errorf("%s: %+v %v", n, v, err)
 			}
+		}
+		// What is too much is lost, and the rest of the call counts.
+		for n, want := range map[string]int{"long": 0, "lines": 0, "turned": 0, "five": 4} {
+			if v, err := ask(n); err != nil || len(v.Starts) != want {
+				t.Errorf("%s: %+v %v", n, v, err)
+			}
+		}
+		if !logged(h, "a", "200 letters at most")() || !logged(h, "a", "start 4 at most")() {
+			t.Error(h.Log("a"))
 		}
 		if _, err := h.Call("a", "f", Connection{}, nil); err == nil || !strings.Contains(err.Error(), "traffic of a device") {
 			t.Error(err)
@@ -193,7 +221,7 @@ function f() { start("done"); return true }`
 		if v, err := h.Look("a", Connection{Names: []string{"two"}}); err != nil || v.Starts != nil {
 			t.Errorf("%+v %v", v, err)
 		}
-		// 60 in a minute: 3 and 4 were there.
+		// 60 in a minute, with those above.
 		n := 0
 		for range 40 {
 			v, _ := ask("two")
@@ -213,7 +241,7 @@ function f() { start("done"); return true }`
 		s.Open, s.Watch = nil, true
 		s.Open = open("a", code).Open
 		h.Set([]Source{s})
-		if v, err := ask("two"); err != nil || v.Starts != nil || !logged(h, "a", "would start the trigger done with maths")() {
+		if v, err := ask("two"); err != nil || v.Starts != nil || !logged(h, "a", "would start the trigger done with \"maths\"")() {
 			t.Errorf("%+v %v %v", v, err, h.Log("a"))
 		}
 	})
@@ -228,6 +256,8 @@ function connection(c) { start("done", c.names[0]) }`
 test("calls", (x) => {
   equal(x.call("over"), "443,60,,60000");
   equal(x.call("over", { port: 80 }, 5, "22:30", 1000), "80,5,22:30,1000");
+  equal(x.call("over", {}, undefined, null, 2000), "443,60,,2000");
+  throws(() => x.call("over", {}, null), "minutes cannot be this");
   throws(() => x.call("over", {}, "5"), "minutes cannot be this");
   throws(() => x.call("over", {}, 1, null, 1, 1), "takes 3 values");
   throws(() => x.call("connection"), "does not declare");
@@ -259,10 +289,10 @@ func TestLearnDeclared(t *testing.T) {
 	}
 	sites, contents := fmt.Sprint(KnowsSites, " a"), fmt.Sprint(KnowsContents, " a")
 	for code, want := range map[string][]string{
-		"// @trigger done(subject: text)":  nil,
-		"// @function f(a: number): text":  {sites},
+		"// @trigger done(subject: text)":         nil,
+		"// @function f(a: number): text":         {sites},
 		"// @function f(a: text? = none): number": {sites, contents, fmt.Sprint(KnowsContents, " b")},
-		"// @function f(a: site): number":  {sites, contents},
+		"// @function f(a: site): number":         {sites, contents},
 	} {
 		got := marks(code)
 		for _, w := range want {
@@ -287,4 +317,80 @@ func TestLearnDeclared(t *testing.T) {
 			t.Error(k)
 		}
 	})
+}
+
+// One function that fails each time is paused, while the others go on.
+func TestCallPauses(t *testing.T) {
+	both(t, func(t *testing.T, e Engine) {
+		h := NewHost(e, roomy, nil)
+		h.Set([]Source{open("a", "// @function bad(): text\n// @function good(): text\nfunction connection() { return true }\nfunction bad() { throw new Error('x') }\nfunction good() { return 'y' }")})
+		ask := func(f string) Kind {
+			if _, err := h.Call("a", f, Connection{}, nil); err != nil {
+				return KindOf(err)
+			}
+			return ""
+		}
+		for range failures {
+			if k := ask("bad"); k != Code {
+				t.Error(k)
+			}
+			if k := ask("good"); k != "" {
+				t.Error(k)
+			}
+			if _, err := h.Connection("a", Connection{}); err != nil {
+				t.Error(err)
+			}
+		}
+		if k := ask("bad"); k != Paused {
+			t.Error(k)
+		}
+		if k := ask("good"); k != "" {
+			t.Error(k)
+		}
+		if s := h.State("a"); s.Paused.IsZero() || s.Problem == "" {
+			t.Errorf("%+v", s)
+		}
+	})
+}
+
+// A process that a script took over can send anything.
+func TestNamesFromBadProcess(t *testing.T) {
+	h := NewHost(NewLocal(patient), patient, nil)
+	defer h.Close()
+	s := open("a", "// @trigger done(a: text)\n// @trigger shut\nlet a")
+	s.Open = []string{"trigger done"}
+	h.Set([]Source{s})
+	for _, all := range [][]Start{{{"shut", ""}}, {{"other", ""}}, {{"done", "a\nb"}}, {{"done", "\xff"}}, {{"done", strings.Repeat("a", startText+1)}}, slices.Repeat([]Start{{"done", ""}}, startsMost+1)} {
+		if got := h.started("a", all, false); got != nil {
+			t.Errorf("%q: %q", all, got)
+		}
+	}
+	for result, all := range map[string][]string{
+		"boolean": {`{}`, `{"value":null}`, `{"value":1}`, `{"value":"true"}`, `[]`, ``},
+		"number":  {`{}`, `{"value":null}`, `{"value":"1"}`, `{"value":1e999}`},
+		"text":    {`{}`, `{"value":null}`, `{"value":1}`, `{"value":"` + strings.Repeat("a", answerText+1) + `"}`},
+	} {
+		d, _ := Declares("// @function f(): " + result)
+		for _, head := range all {
+			if v, err := readCalled(d[0], reply{Head: []byte(head)}); err == nil || v.Num != 0 || v.Text != "" {
+				t.Errorf("%s %.40s: %+v", result, head, v)
+			}
+		}
+	}
+}
+
+// The network closes until the person allows what a function can be told.
+func TestFunctionShutsNetwork(t *testing.T) {
+	h := NewHost(NewLocal(patient), patient, nil)
+	defer h.Close()
+	s := open("a", "// @network example.com\n// @function f(a: text): boolean\nfunction f() { return true }")
+	h.Set([]Source{s})
+	if !h.Shut("a") {
+		t.Error("open, though the person was told of nothing")
+	}
+	s.Told = []Mark{{KnowsSites, "a"}, {KnowsContents, "a"}}
+	h.Set([]Source{s})
+	if h.Shut("a") {
+		t.Error("shut, though the person allowed it")
+	}
 }

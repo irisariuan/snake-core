@@ -609,7 +609,6 @@ code does not ask for is not there for it.
 | `// @network !my.example.com` | leaves these sites out, whatever else is open |
 | `// @message to sorter` | sends messages to the extension `sorter` |
 | `// @message from reader` | gets messages from the extension `reader`. Both have to ask, and both doors have to be open |
-
 | `// @trigger lesson_done(subject: text)` | starts the rules that wait for `lesson_done`, see [below](#names-for-your-rules) |
 
 The sites behind `@network` are written as in a policy, see [Sites](#sites):
@@ -739,8 +738,10 @@ function connection(c) {
 - **A trigger** is started with `start(name, text)`, only inside `connection`, `request`, `answer` and
   `websocket`, while there is traffic of a device. It counts for that device, and only if the
   call ends without an error. Each has its own switch: while that is off, `start` gives back `false`.
-- An extension has up to 16 functions with 8 values each, and 8 triggers. One call starts 4 at most, all
-  calls together 60 a minute. The text has up to 200 letters in one line.
+- An extension has up to 16 functions with 8 values each, and 8 triggers. A text that a function answers with
+  has up to 1,024 letters, and what a rule gives it about 128 KB in all. One call starts 4 triggers at most, all calls together
+  60 a minute, and the text has up to 200 letters in one line. What is more than that is not started, and the log says so.
+- A function that fails several times in a row is paused by itself: the others go on.
 - One with a function counts as told the sites you visit, and if the function takes a text or a site,
   the contents of pages too: a rule can give it a part of one.
 
@@ -788,7 +789,7 @@ test("counts", (x) => {                // code with @network and @message
 | `x.message({from, text})`, `x.downloaded({name, body})`, `x.timer({name, hour, minute, weekday})`, `x.arrived({note, status, headers, body, error})` | tells the extension something. An answer is for the last request with that `note`, unless it has a `url`. A timer rings Monday 12:00 if you leave that out |
 | `x.storage`, `x.shared("ads")` | its storages, with `get`, `set` and `names`. They begin empty |
 | `x.requests`, `x.sent`, `x.log` | what it wanted to request and send, and the lines it logged, so far |
-| `x.call("over_limit", {names, port, ...}, 30)` | calls a [function for rules](#names-for-your-rules) with a connection, as for `x.connection`, and its values, written as the function gets them. What you leave out is what it declares |
+| `x.call("over_limit", {names, port, ...}, 30)` | calls a [function for rules](#names-for-your-rules) with a connection, as for `x.connection`, and its values, written as the function gets them. What you leave out, or give as `undefined`, is what it declares |
 | `x.started` | the triggers it started so far, each `{trigger, text}` |
 | `x.close("network")` | closes a door: `"storage"`, `"shared ads"`, `"message to sorter"`, ... All are open at first |
 | `equal(got, want)`, `ok(value)`, `throws(() => ..., "part of the error")` | fails the test if it is not so. A note for the message can stand last in the first two |
