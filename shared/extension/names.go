@@ -46,6 +46,24 @@ type Start struct {
 	Text    string `json:"text,omitempty"`
 }
 
+// lost says why triggers of a call were not started.
+type lost int
+
+const (
+	lostText lost = 1 << iota
+	lostMany
+	lostMinute
+)
+
+var whyLost = []struct {
+	lost
+	text string
+}{
+	{lostText, fmt.Sprintf("a trigger was not started: its text has %d letters at most, in one line", startText)},
+	{lostMany, fmt.Sprintf("a trigger was not started: one call can start %d at most", startsMost)},
+	{lostMinute, fmt.Sprintf("it started more than %d triggers in a minute: the others are lost", aMinute)},
+}
+
 // Given is an argument of a declared function: its values, none for nothing.
 type Given []hiss.Value
 
@@ -271,6 +289,9 @@ func (h *Host) call(name, function string, c Connection, args []Given, counts bo
 			said := v.String()
 			if v.Kind == hiss.Text {
 				said = strconv.Quote(v.Text)
+				if r := []rune(v.Text); len(r) > 100 { // leaves room for the site
+					said = strconv.Quote(string(r[:100])) + "..."
+				}
 			}
 			h.would(name, "answer "+d.Name+" with "+said+" for "+c.site())
 		}
@@ -291,8 +312,9 @@ func unasked(watches bool, err *Error) error {
 }
 
 // started are the triggers that a call started, as far as their switches are on.
-func (h *Host) started(name string, all []Start, watches bool) (out []Start) {
-	if len(all) == 0 {
+func (h *Host) started(name string, r reply, watches bool) (out []Start) {
+	all, lost := r.Starts, r.Lost
+	if len(all) == 0 && lost == 0 {
 		return nil
 	}
 	h.mu.Lock()
@@ -307,9 +329,7 @@ func (h *Host) started(name string, all []Start, watches bool) (out []Start) {
 			continue // only a process that was taken over
 		}
 		if k.starts++; k.starts > aMinute {
-			if k.starts == aMinute+1 { // not lose: that tells one thing a minute
-				k.write(Line{Time: h.now(), Text: fmt.Sprintf("it started more than %d triggers in a minute: the others are lost", aMinute), Problem: true})
-			}
+			lost |= lostMinute
 			break
 		}
 		if watches {
@@ -318,6 +338,12 @@ func (h *Host) started(name string, all []Start, watches bool) (out []Start) {
 		}
 		out = append(out, s)
 	}
+	for _, why := range whyLost {
+		if lost&^k.unstarted&why.lost != 0 { // each once in a minute
+			k.write(Line{Time: h.now(), Text: why.text, Problem: true})
+		}
+	}
+	k.unstarted |= lost
 	return out
 }
 
@@ -337,10 +363,10 @@ func (d *desk) start(name, text string) (bool, error) {
 	case !slices.Contains(d.access.Triggers, name):
 		return false, nil
 	case !startable(text):
-		d.lost = fmt.Sprintf("a trigger was not started: its text has %d letters at most, in one line", startText)
+		d.lost |= lostText
 		return false, nil
 	case len(d.starts) >= startsMost:
-		d.lost = fmt.Sprintf("a trigger was not started: one call can start %d at most", startsMost)
+		d.lost |= lostMany
 		return false, nil
 	}
 	d.starts = append(d.starts, Start{name, text})

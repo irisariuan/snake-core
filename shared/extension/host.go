@@ -58,7 +58,7 @@ type Line struct {
 
 // State is how an extension does.
 type State struct {
-	// Paused is until when it is not asked, zero if it is.
+	// Paused is until when it, or a function that it declares, is not asked, zero if it is.
 	Paused time.Time `json:"paused,omitzero"`
 	// Problem is why its last answer is missing, "" if it is not.
 	Problem string `json:"problem,omitempty"`
@@ -250,7 +250,7 @@ func (h *Host) connection(name string, c Connection, counts bool) (Verdict, erro
 	q.Dry = !counts
 	watched, err := h.ask(name, 0, q, counts, func(r reply, watches bool) (e *Error) {
 		if v, e = readVerdict(r); e == nil && counts {
-			v.Starts = h.started(name, r.Starts, watches)
+			v.Starts = h.started(name, r, watches)
 		}
 		return e
 	})
@@ -320,7 +320,7 @@ func (h *Host) message(name, function string, m Message) (Change, error) {
 			e = h.changed(name, m, c)
 		}
 		if e == nil {
-			c.Starts = h.started(name, r.Starts, watches)
+			c.Starts = h.started(name, r, watches)
 		}
 		return e
 	})
@@ -349,7 +349,7 @@ func (h *Host) WebSocket(name string, m SocketMessage) (SocketChange, error) {
 			e = h.wrote(name)
 		}
 		if e == nil {
-			c.Starts = h.started(name, r.Starts, watches)
+			c.Starts = h.started(name, r, watches)
 		}
 		return e
 	})
@@ -520,6 +520,11 @@ func (h *Host) ask(name string, only uint64, q question, counts bool, read func(
 		err = clean(err)
 	} else {
 		err = read(r, watched)
+	}
+	if err != nil && q.Function == OnCall && err.Kind != NoFunction {
+		named := *err
+		named.Message = short(q.declared + ": " + err.Message)
+		err = &named
 	}
 
 	h.mu.Lock()

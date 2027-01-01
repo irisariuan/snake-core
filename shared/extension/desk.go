@@ -113,8 +113,8 @@ type desk struct {
 	sends  []send
 	calls  []call
 	starts []Start
-	// lost is what was not started, for the log.
-	lost string
+	// lost is why something was not started.
+	lost lost
 	// function is the one that is called.
 	function string
 	sites    *match.Set // of access.Sites, once it was needed
@@ -130,7 +130,7 @@ type layer struct {
 }
 
 func (d *desk) begin(function string) {
-	d.function, d.starts, d.lost = function, nil, ""
+	d.function, d.starts, d.lost = function, nil, 0
 	d.open, d.layers, d.sends, d.calls, d.size = true, map[string]*layer{}, nil, nil, 0
 }
 

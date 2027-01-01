@@ -202,6 +202,18 @@ function f() { start("done"); return true }`
 		if !logged(h, "a", "200 letters at most")() || !logged(h, "a", "start 4 at most")() {
 			t.Error(h.Log("a"))
 		}
+		said := 0
+		for range 3 {
+			ask("long")
+		}
+		for _, l := range h.Log("a") {
+			if strings.Contains(l.Text, "200 letters at most") {
+				said++
+			}
+		}
+		if said != 1 {
+			t.Error(h.Log("a"))
+		}
 		if _, err := h.Call("a", "f", Connection{}, nil); err == nil || !strings.Contains(err.Error(), "traffic of a device") {
 			t.Error(err)
 		}
@@ -347,7 +359,7 @@ func TestCallPauses(t *testing.T) {
 		if k := ask("good"); k != "" {
 			t.Error(k)
 		}
-		if s := h.State("a"); s.Paused.IsZero() || s.Problem == "" {
+		if s := h.State("a"); s.Paused.IsZero() || !strings.Contains(s.Problem, "bad: ") {
 			t.Errorf("%+v", s)
 		}
 	})
@@ -361,7 +373,7 @@ func TestNamesFromBadProcess(t *testing.T) {
 	s.Open = []string{"trigger done"}
 	h.Set([]Source{s})
 	for _, all := range [][]Start{{{"shut", ""}}, {{"other", ""}}, {{"done", "a\nb"}}, {{"done", "\xff"}}, {{"done", strings.Repeat("a", startText+1)}}, slices.Repeat([]Start{{"done", ""}}, startsMost+1)} {
-		if got := h.started("a", all, false); got != nil {
+		if got := h.started("a", reply{Starts: all, Lost: -1}, false); got != nil {
 			t.Errorf("%q: %q", all, got)
 		}
 	}

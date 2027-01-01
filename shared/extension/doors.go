@@ -80,12 +80,13 @@ type doors struct {
 	heavy int      // bytes in them
 	busy  bool     // someone is at them
 
-	since  time.Time // the beginning of a minute
-	sent   int       // messages in it
-	starts int       // triggers in it
-	calls  int       // requests in it
-	lost   bool      // said in it that something was lost
-	flying int       // requests that are on their way
+	since     time.Time // the beginning of a minute
+	sent      int       // messages in it
+	starts    int       // triggers in it
+	unstarted lost      // what its log said of them in it
+	calls     int       // requests in it
+	lost      bool      // said in it that something was lost
+	flying    int       // requests that are on their way
 }
 
 // errand is something to tell an extension; done, if not nil, gets what became
@@ -381,7 +382,7 @@ func (q question) size() int {
 func (h *Host) minute(k *known) {
 	now := h.now()
 	if since := now.Sub(k.since); since < 0 || since >= time.Minute {
-		k.since, k.sent, k.starts, k.calls, k.lost = now, 0, 0, 0, false
+		k.since, k.sent, k.starts, k.calls, k.lost, k.unstarted = now, 0, 0, 0, false, 0
 	}
 }
 

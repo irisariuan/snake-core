@@ -62,6 +62,7 @@ type reply struct {
 	did deeds
 	// Starts are the triggers it started.
 	Starts []Start
+	Lost   lost
 	Err    *Error
 	// death, with a Stopped, is which end of an engine it was. All questions
 	// that waited then have the same; 0 if the engine did not start.
@@ -334,13 +335,10 @@ func (s *script) ask(q question) (r reply) {
 			err = bad
 		}
 	}
-	if s.desk.lost != "" && !q.Dry {
-		r.Log = append(r.Log, s.desk.lost)
-	}
 	if err != nil {
 		r.Head, r.Body = nil, nil
 	} else if did := s.desk.end(); !q.Dry {
-		r.Starts, did.Starts = did.Starts, nil
+		r.Starts, r.Lost, did.Starts = did.Starts, s.desk.lost, nil
 		r.did = did
 	}
 	r.Err = err
