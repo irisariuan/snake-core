@@ -68,3 +68,46 @@ func TestNetworkTurnsPolicies(t *testing.T) {
 		t.Errorf("%q %v", b, err)
 	}
 }
+
+// A switch that is saved and waits for a tunnel that opens is not in use yet.
+func TestTurnNotInUse(t *testing.T) {
+	cfg := config.Default()
+	cfg.Routers = []config.Router{{Key: "O2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik=", Name: "Home"}}
+	cfg.Tunnels = []config.Tunnel{{ID: "t", Type: config.TypeWireGuard}}
+	cfg.Policies = []config.Policy{
+		{ID: 1, Name: "Switches", Enabled: true, Tunnels: []string{"t"}, Domains: []string{"@rules 2.1", `on leave("Home") -> turn_on("VPN")`}},
+		{ID: 2, Name: "VPN", Tunnels: []string{"t"}, Domains: []string{"@rules 2.1", "a.example"}},
+	}
+	d, _ := controlDaemon(t, cfg)
+	d.eng.Set(decide.New(cfg, nil), nil)
+	d.eng.HomeKnown(cfg.Routers[0].Key, nil)
+	d.applying.Lock()
+	n, _, err := d.editable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.Policies[1].Enabled = true // by hand
+	done := make(chan error, 1)
+	go func() { done <- d.SetConfig(n) }()
+	saved := func() bool { d.mu.Lock(); defer d.mu.Unlock(); return d.next != nil }
+	for !saved() {
+		time.Sleep(time.Millisecond)
+	}
+	d.sys = fakeSys{}
+	d.CheckHome(context.Background())
+	time.Sleep(50 * time.Millisecond)
+	if _, known := d.eng.Placed(); known {
+		t.Error("it is not in use yet")
+	}
+	d.applying.Unlock()
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+	for range 500 {
+		if _, known := d.eng.Placed(); known {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Error("it never ends")
+}

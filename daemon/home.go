@@ -214,6 +214,9 @@ func (d *Daemon) turnByNetwork() {
 			turns = slices.Clone(turns)
 			d.mu.Unlock()
 			err := d.turnPolicies(turns, profile)
+			if err == nil {
+				d.applyNext() // where nothing was to change, as that was saved just now: it may not be in use
+			}
 			d.mu.Lock()
 			if err != nil {
 				d.logf("rules that start when the network changes could not turn policies on or off, and try again: %v", err)
@@ -240,6 +243,9 @@ func (d *Daemon) turnByNetwork() {
 // turnedLocked tells the engine once cfg, which has just come into use, has all that
 // turnLocked has gathered: its tunnels may take long to open. d.mu is held.
 func (d *Daemon) turnedLocked(cfg *config.Config) {
+	if d.next != nil {
+		return // newer settings wait, in which it may be different again
+	}
 	for profile, turns := range d.turns {
 		prof, ok := cfg.Profile(profile)
 		if profile != 0 && !ok {
