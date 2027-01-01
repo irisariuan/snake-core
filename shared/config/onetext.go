@@ -33,9 +33,6 @@ func hasRules(text string, place *hiss.Place) bool {
 	if mitm && !strings.Contains(text, "mitm") { // only so is that place named
 		return false
 	}
-	if !mitm && !strings.Contains(text, "mitm") && strings.Contains(text, "->") {
-		return true
-	}
 	key := sha256.Sum256([]byte(fmt.Sprint(mitm, text)))
 	held.Lock()
 	yes, ok := held.m[key]

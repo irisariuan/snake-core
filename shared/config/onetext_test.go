@@ -126,7 +126,7 @@ func TestTakesNothing(t *testing.T) {
 	for _, x := range []struct {
 		own, list string
 		want      bool
-	}{{"@rules 2.1" + block, tab, true}, {"@rules 2.1", tab, true}, {"@rules 2.1", "@rules 2.1\nb.example", false}, {"@rules 2.1", "b.example", false}, {"@rules 2.1\nb.example", tab, false}} {
+	}{{"@rules 2.1" + block, tab, true}, {"@rules 2.1", tab, true}, {"@rules 2.1\n# a -> b", tab, true}, {"@rules 2.1", "@rules 2.1\nb.example", false}, {"@rules 2.1", "b.example", false}, {"@rules 2.1\nb.example", tab, false}} {
 		if c, p := oneText(t, x.own, x.list); c.TakesNothing(p) != x.want {
 			t.Errorf("%q %q: %v", x.own, x.list, !x.want)
 		}

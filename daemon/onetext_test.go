@@ -44,7 +44,9 @@ func TestRouterMITMRulesWait(t *testing.T) {
 		gone, _ := copyConfig(c)
 		gone.Routers = nil
 		left, _ := fit(gone, m, true, true)
-		for what, now := range map[string]*config.Config{"made own": own, "router gone": left} {
+		again, _ := copyConfig(c)
+		stopped, _ := fit(again, map[string]*followed{}, false, true)
+		for what, now := range map[string]*config.Config{"made own": own, "router gone": left, "not followed any more": stopped} {
 			if err := now.Validate(); err != nil {
 				t.Errorf("%q: %s: %v", tab, what, err)
 			}
@@ -89,6 +91,15 @@ func TestYesInOneText(t *testing.T) {
 	if err := was.Validate(); err != nil {
 		t.Fatal(err)
 	}
+	// So does one in version 2 that has them from a list.
+	two := config.Default()
+	two.RuleLists = []config.RuleList{{Name: "l", Domains: inLines("@rules 2.1\n@place mitm\nbank.example")}}
+	two.Policies = []config.Policy{{ID: 1, UID: "u", Name: "p", Action: config.ActionDirect, Domains: inLines("@rules 2\na.example"), Lists: []string{"l"}, MITMHeld: true}}
+	now, _ := copyConfig(two)
+	now.Policies[0].MITMHeld = false
+	if keepMITM([]byte(`{"policies":[{"mitm_held":false}]}`), two, now, false); now.Policies[0].MITMHeld {
+		t.Error("from a list: waits")
+	}
 	for sent, held := range map[string]bool{"": true, `"mitm_held":false,`: false} {
 		now, _ := copyConfig(was)
 		now.Policies[0].MITMHeld = false
@@ -97,5 +108,15 @@ func TestYesInOneText(t *testing.T) {
 		if now.Policies[0].MITMHeld != held {
 			t.Errorf("%q: waits %v", sent, !held)
 		}
+	}
+}
+
+// Settings that say that a policy is from a router, which is not so.
+func TestForgedOrigin(t *testing.T) {
+	c := config.Default()
+	c.Policies = []config.Policy{{ID: 1, Name: "p", Enabled: true, Action: config.ActionDirect, Domains: inLines("@rules 2.1\na.example" + mitmBlock), From: &config.Origin{Router: "x", ID: 3}}}
+	out, _ := fit(c, map[string]*followed{}, true, true)
+	if use, held := inUse(t, out, "p"); use != "" || !held {
+		t.Errorf("in use %q, waits %v", use, held)
 	}
 }
