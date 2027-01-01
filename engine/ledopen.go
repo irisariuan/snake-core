@@ -20,14 +20,14 @@ type openFlows struct {
 // openFlow is an open connection, or flow of datagrams.
 type openFlow struct {
 	f   decide.Flow
-	to  string // where the rule led it, "" for none
+	v   decide.Verdict // where the rule led it
 	end func()
 }
 
 // ledOpen keeps an open connection until the returned function is called. still
 // is unchanged from before it was decided.
-func (e *Engine) ledOpen(still func() bool, f decide.Flow, to string, end func()) (over func()) {
-	o := &openFlow{f: f, to: to, end: end}
+func (e *Engine) ledOpen(still func() bool, f decide.Flow, v decide.Verdict, end func()) (over func()) {
+	o := &openFlow{f: f, v: v, end: end}
 	e.open.mu.Lock()
 	if e.open.m == nil {
 		e.open.m = map[*openFlow]struct{}{}
@@ -62,7 +62,7 @@ func (e *Engine) endUnled(o *openFlow) {
 		return // no rule leads anywhere for now: SetPause looks again
 	}
 	// No extension is asked again: what depends on one stays as it is.
-	if v := e.planNow(o.f, false).v; v.Unanswered == "" && v.Redirect != o.to {
+	if v := e.planNow(o.f, false).v; v.Unanswered == "" && (!v.Leads(o.v.Redirect) || v.RedirectPort != o.v.RedirectPort) {
 		o.end()
 	}
 }

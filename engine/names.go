@@ -5,6 +5,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/irisariuan/snake-core/shared/decide"
 )
 
 // names remembers which names each address was looked up under, so a
@@ -181,15 +183,18 @@ func (n *names) alias(name string) aliasEntry {
 	return e
 }
 
-// wasLed reports whether a redirect: rule that leads to there answered the
-// last lookup of name with addr.
-func (n *names) wasLed(addr netip.Addr, name, there string) bool {
+// ledBy is where the redirect that v names led the last lookup of name that addr answered;
+// "": it did not, or another rule did.
+func (n *names) ledBy(addr netip.Addr, name string, v decide.Verdict) string {
 	for _, l := range n.entry(addr).lookups() {
 		if l.names[0] == name {
-			return l.ledTo == there
+			if l.ledTo != "" && v.Leads(l.ledTo) {
+				return l.ledTo
+			}
+			break
 		}
 	}
-	return false
+	return ""
 }
 
 // lookups are all of them, newest first.

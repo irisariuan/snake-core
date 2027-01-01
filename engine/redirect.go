@@ -32,16 +32,92 @@ const (
 	ledLife = time.Minute
 	// ledTries is how many addresses a connection tries.
 	ledTries = 4
-	ledMax   = 256
+	// ledFailed is how long a place is left out where no connection could be opened, if
+	// the rule names another one that worked.
+	ledFailed = time.Minute
+	ledMax    = 256
 )
+
+// ledPatience is how long the connections to one place may take if the rule names another
+// one to try: the program does not wait for ever.
+var ledPatience = 4 * time.Second
+
+// noWay is why a connection was not tried where it was meant to go: that says nothing of
+// the place.
+type noWay struct{ error }
+
+func (e noWay) Unwrap() error { return e.error }
+
+// unreached reports whether err says that the place did not take the connection, and not
+// that the way there is missing.
+func unreached(err error) bool {
+	var no noWay
+	return !errors.As(err, &no) && !errors.Is(err, errHeld) && !errors.Is(err, errKill) && !errors.Is(err, errClosed)
+}
+
+// errNoAnswer: a resolver was reached and could not say where a name leads.
+var errNoAnswer = errors.New("the resolver could not answer")
 
 var errLed = errors.New("the rules changed while the connection was being redirected")
 
 // ledCache keeps where redirect: rules lead. An entry counts only as long as
 // neither the rules nor the tunnels changed.
 type ledCache struct {
-	mu sync.Mutex
-	m  map[ledKey]ledEntry
+	mu     sync.Mutex
+	m      map[ledKey]ledEntry
+	failed map[ledFail]time.Time // until when each is left out
+}
+
+// ledFail is a place that a policy's rule leads to and where nothing could be opened.
+type ledFail struct {
+	policy int
+	to     string
+	port   int // of the connection, before the rule changes it
+}
+
+// working is v with the first place that is not known to fail as the one to connect to. port
+// is that of the connection, 0: that is not known, and one that fails at any port is out.
+func (c *ledCache) working(v decide.Verdict, port uint16) decide.Verdict {
+	if len(v.Else) == 0 {
+		return v
+	}
+	for _, to := range append([]string{v.Redirect}, v.Else...) {
+		if !c.fails(v.Policy, to, port) {
+			return v.Led(to)
+		}
+	}
+	return v
+}
+
+func (c *ledCache) fails(policy int, to string, port uint16) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if port != 0 {
+		return time.Now().Before(c.failed[ledFail{policy, to, int(port)}])
+	}
+	for k, until := range c.failed {
+		if k.policy == policy && k.to == to && time.Now().Before(until) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *ledCache) fail(policy int, port uint16, all []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.failed == nil || len(c.failed) >= ledMax {
+		c.failed = map[ledFail]time.Time{}
+	}
+	for _, to := range all {
+		c.failed[ledFail{policy, to, int(port)}] = time.Now().Add(ledFailed)
+	}
+}
+
+func (c *ledCache) forgetFailed() {
+	c.mu.Lock()
+	c.failed = nil
+	c.mu.Unlock()
 }
 
 type ledKey struct {
@@ -86,10 +162,10 @@ func (e *Engine) planLed(ctx context.Context, f decide.Flow, to string) (route, 
 	r, ok := e.planWaitIf(ctx, f, func(r *route) bool {
 		still := e.unchanged()
 		v := e.planOr(f, false).v
-		if v.Redirect != to {
+		if !v.Leads(to) {
 			return false
 		}
-		v.Redirect = "" // of the lookup itself
+		v.Redirect, v.RedirectPort, v.Else = "", 0, nil // of the lookup itself
 		e.mu.RLock()
 		*r = e.weighLocked(e.routeLocked(v, netip.Addr{}), decide.Flow{Lookup: true})
 		e.mu.RUnlock()
@@ -147,7 +223,7 @@ func (e *Engine) ledAddrs(ctx context.Context, f decide.Flow, v decide.Verdict, 
 			return answer{}, rec, errors.New(rec.Error)
 		}
 		if !answered(resp) {
-			return answer{}, rec, errors.New("the resolver could not answer")
+			return answer{}, rec, errNoAnswer
 		}
 		h, _ := new(dnsmessage.Parser).Start(resp)
 		if whole = !h.Truncated; whole {
@@ -190,7 +266,10 @@ func (e *Engine) ledNames(app config.App, en nameEntry, addr netip.Addr) []strin
 		return en.names
 	}
 	for _, o := range en.others {
-		if o.ledTo == "" || plan(o.names).Redirect != o.ledTo {
+		if o.ledTo == "" {
+			continue
+		}
+		if v := plan(o.names); !v.Leads(o.ledTo) {
 			continue // the rule is gone, or leads elsewhere now
 		}
 		// What takes the address whatever its name says nothing about the name.
@@ -221,6 +300,21 @@ func (e *Engine) answerLed(ctx context.Context, start time.Time, app config.App,
 	case dnsmessage.TypeA, dnsmessage.TypeAAAA:
 		f := decide.Flow{App: app, Names: []string{name}, Lookup: true}
 		a, asked, err := e.ledAddrs(ctx, f, r.v, server, qu.Type)
+		for range r.v.Else {
+			// The next place only where this one has no address at all: else one would be led
+			// to one place by IPv4 and to another by IPv6.
+			if err == nil && len(a.addrs) == 0 {
+				other, _, no := e.ledAddrs(ctx, f, r.v, server, dnsmessage.TypeA+dnsmessage.TypeAAAA-qu.Type)
+				if no == nil && len(other.addrs) > 0 || no != nil && !errors.Is(no, errNoAnswer) {
+					break
+				}
+			} else if !errors.Is(err, errNoAnswer) {
+				break
+			}
+			r.v = r.v.Led(r.v.Else[0])
+			rec.Verdict = r.v
+			a, asked, err = e.ledAddrs(ctx, f, r.v, server, qu.Type)
+		}
 		addrs, ttl := a.addrs, a.ttl
 		if asked.Lookup {
 			rec.Via, rec.Resolver = asked.Via, asked.Resolver
@@ -266,27 +360,70 @@ const (
 )
 
 // dialLed opens the connection of f to where the redirect: rule that r names
-// leads. r and dst become the route and the address it took; the rules refuse
+// leads, or to the next place that the rule names if it does not open there. r and dst
+// become the route and the address it took; the rules refuse
 // where it leads when that route is via "block".
 func (e *Engine) dialLed(ctx context.Context, f decide.Flow, r *route, network string, dst *netip.AddrPort) (net.Conn, string, bool, error) {
 	was := r.v
+	all := append([]string{was.Redirect}, was.Else...)
+	// The program was given this address for the name by the same rule: it is
+	// the one it means, whatever the new name's lookup says by now.
+	given, by := dst.Addr().Unmap(), ""
+	if len(f.Names) > 0 && e.leadsTo(f.App, given) {
+		if by = e.names.ledBy(given, f.Names[0], was); by == "" && f.App.Device != "" {
+			by = e.deviceNames(f.App.Device).ledBy(given, f.Names[0], was)
+		}
+		if i := slices.Index(all, by); i > 0 && !e.led.fails(was.Policy, by, dst.Port()) {
+			all = append([]string{by}, slices.Delete(all, i, i+1)...)
+		}
+	}
+	if network == "udp" {
+		all = all[:1] // nothing says that it does not arrive
+	}
 	// One deadline for the lookups and the waits for a tunnel, which must not
 	// begin anew each time. dial has its own.
-	ctx, cancel := context.WithTimeout(ctx, e.HoldTimeout+e.DialTimeout)
+	ctx, cancel := context.WithTimeout(ctx, e.HoldTimeout+e.DialTimeout+time.Duration(len(all)-1)*ledPatience)
 	defer cancel()
+	var failed error
+	for i, to := range all {
+		one := netip.Addr{}
+		if to == by {
+			one = given
+		}
+		var patience time.Duration // 0: that of dial
+		if i < len(all)-1 {
+			patience = ledPatience
+		}
+		c, via, direct, next, err := e.dialOne(ctx, f, r, was.Led(to), network, dst, one, patience)
+		if err == nil {
+			if i > 0 {
+				e.led.fail(was.Policy, f.Port, all[:i])
+			}
+			return c, via, direct, nil
+		}
+		failed = cmpErr(failed, err)
+		if !next {
+			break
+		}
+	}
+	return nil, "block", false, failed
+}
+
+// dialOne is dialLed for the place v.Redirect. given is the address that the program was
+// given for it, if it was. next: it cannot be reached there, and the next place may be tried.
+func (e *Engine) dialOne(ctx context.Context, f decide.Flow, r *route, v decide.Verdict, network string, dst *netip.AddrPort, given netip.Addr, patience time.Duration) (_ net.Conn, via string, direct, next bool, _ error) {
 	server := e.resolverFor(f)
 	types := []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA}
 	if !dst.Addr().Unmap().Is4() {
 		slices.Reverse(types)
 	}
-	// The program was given this address for the name by the same rule: it is
-	// the one it means, whatever the new name's lookup says by now.
-	var given netip.Addr
-	if a := dst.Addr().Unmap(); len(f.Names) > 0 && e.leadsTo(f.App, a) &&
-		(e.names.wasLed(a, f.Names[0], was.Redirect) || f.App.Device != "" && e.deviceNames(f.App.Device).wasLed(a, f.Names[0], was.Redirect)) {
-		given = a
+	port := dst.Port()
+	if v.RedirectPort != 0 {
+		port = uint16(v.RedirectPort)
 	}
+	limited := patience > 0
 	tries := 0
+	next = true
 	var failed error
 	for _, typ := range types {
 		if given.IsValid() && given.Is4() != (typ == dnsmessage.TypeA) {
@@ -294,10 +431,11 @@ func (e *Engine) dialLed(ctx context.Context, f decide.Flow, r *route, network s
 		}
 		found, asked, err := answer{addrs: []netip.Addr{given}}, Record{}, error(nil)
 		if !given.IsValid() {
-			found, asked, err = e.ledAddrs(ctx, f, was, server, typ)
+			found, asked, err = e.ledAddrs(ctx, f, v, server, typ)
 		}
 		if err != nil {
-			failed = cmpErr(failed, fmt.Errorf("%s could not be looked up: %w", was.Redirect, err))
+			failed = cmpErr(failed, fmt.Errorf("%s could not be looked up: %w", v.Redirect, err))
+			next = next && errors.Is(err, errNoAnswer)
 			if asked.Error == errNobody {
 				break // nor for the other family
 			}
@@ -309,37 +447,44 @@ func (e *Engine) dialLed(ctx context.Context, f decide.Flow, r *route, network s
 			addrs = slices.Concat(addrs[i:], addrs[:i])
 		}
 		for _, a := range addrs {
-			if tries++; tries > ledTries || tries > 1 && ctx.Err() != nil {
-				return nil, "block", false, failed
+			if tries++; tries > ledTries || tries > 1 && (ctx.Err() != nil || limited && patience <= 0) {
+				return nil, "block", false, next, failed
 			}
 			if v, no := e.blocksInto(f, found.chain, a); no {
-				failed = cmpErr(failed, fmt.Errorf("%s is refused (%s)", a, v.Rule))
+				failed, next = cmpErr(failed, fmt.Errorf("%s is refused (%s)", a, v.Rule)), false
 				continue
 			}
 			g := f
 			g.Lead = a
-			next, _ := e.planWaitIf(ctx, g, func(*route) bool { return true })
-			*r = next
+			way, _ := e.planWaitIf(ctx, g, func(*route) bool { return true })
+			way.v = way.v.Led(v.Redirect)
+			*r = way
 			switch {
-			case next.via == "block":
-				failed = cmpErr(failed, fmt.Errorf("%s is refused (%s)", a, next.v.Rule))
+			case way.via == "block":
+				failed, next = cmpErr(failed, fmt.Errorf("%s is refused (%s)", a, way.v.Rule)), false
 				continue
-			case next.v.Policy != was.Policy || next.v.Redirect != was.Redirect:
-				return nil, "block", false, errLed
+			case way.v.Policy != v.Policy || way.v.Redirect != v.Redirect || way.v.RedirectPort != v.RedirectPort:
+				return nil, "block", false, false, errLed
 			}
-			to := netip.AddrPortFrom(a, dst.Port())
-			c, via, direct, err := e.dial(context.WithoutCancel(ctx), next, network, to)
-			if err == nil {
+			to := netip.AddrPortFrom(a, port)
+			began := time.Now()
+			dctx, cancel := context.WithoutCancel(ctx), context.CancelFunc(func() {})
+			if limited {
+				dctx, cancel = context.WithTimeout(dctx, patience)
+			}
+			c, via, direct, err := e.dial(dctx, way, network, to)
+			cancel()
+			if patience -= time.Since(began); err == nil {
 				*dst = to
-				return c, via, direct, nil
+				return c, via, direct, false, nil
 			}
-			failed = cmpErr(failed, err)
+			failed, next = cmpErr(failed, err), next && unreached(err)
 		}
 	}
 	if failed == nil {
-		failed = fmt.Errorf("%s has no address", was.Redirect)
+		failed = fmt.Errorf("%s has no address", v.Redirect)
 	}
-	return nil, "block", false, failed
+	return nil, "block", false, next, failed
 }
 
 // cmpErr is the first error.

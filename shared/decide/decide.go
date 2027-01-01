@@ -138,6 +138,10 @@ type Verdict struct {
 	// Redirect is the name or address to connect to instead (redirect:
 	// rules); the lookup of its name goes the way of the policy's others.
 	Redirect string `json:"redirect,omitempty"`
+	// RedirectPort is the port to connect to there, 0: the same one. Else are the names
+	// and addresses to try, in this order, if no connection to Redirect can be opened.
+	RedirectPort int      `json:"redirect_port,omitempty"`
+	Else         []string `json:"redirect_else,omitempty"`
 	// DNSServer is the resolver to ask through the tunnel (the
 	// policy's leak protection), when set.
 	DNSServer string `json:"dns_server,omitempty"`
@@ -164,6 +168,20 @@ type Verdict struct {
 	// the connection to the router the device is at, not because it says
 	// to go out directly.
 	RouterDecides bool `json:"router_decides,omitempty"`
+}
+
+// Leads says whether the redirect that v names leads to to, "" for a v without one.
+func (v *Verdict) Leads(to string) bool {
+	return to == v.Redirect || to != "" && slices.Contains(v.Else, to)
+}
+
+// Led is v with to, which it Leads to, as the one that is connected to first.
+func (v Verdict) Led(to string) Verdict {
+	if i := slices.Index(v.Else, to); i >= 0 {
+		v.Else = append([]string{v.Redirect}, slices.Delete(slices.Clone(v.Else), i, i+1)...)
+		v.Redirect = to
+	}
+	return v
 }
 
 type policy struct {
@@ -670,7 +688,7 @@ func (e *Engine) walk(f Flow, wide *string, y *asked) Verdict {
 			}
 			v.Blocked = blocked != nil
 			if v.Action != config.ActionBlock && !v.Blocked {
-				v.Redirect = r.To
+				v.Redirect, v.RedirectPort, v.Else = r.To, r.Port, r.Else()
 			}
 			return v
 		}
