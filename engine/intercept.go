@@ -197,7 +197,7 @@ func (e *Engine) interceptPlain(f decide.Flow, r route, dst netip.AddrPort, in, 
 		one.Names = []string{req.Host}
 		still := e.unchanged()
 		if v := e.planOr(one, false).v; v.Policy == r.v.Policy && v.Redirect != "" {
-			if to := e.names.ledBy(dst.Addr(), req.Host, v); to != "" {
+			if to := e.names.ledBy(dst.Addr(), req.Host, v); to != "" && (v.RedirectPort == 0 || v.RedirectPort == int(dst.Port())) {
 				r.v = v.Led(to)
 				defer e.ledOpen(still, one, r.v, end)()
 			}

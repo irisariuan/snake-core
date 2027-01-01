@@ -1050,10 +1050,12 @@ Rules are in version 2 if their first line is `@rules 2`. All others are in vers
   so.
 - From version 2.1 on a `redirect` can name the port to connect to and places to try
   one after the other: `nas.example -> redirect(192.0.2.10 else 192.0.2.11, port: 8443)`.
-  The next place is tried if the one before has no address or takes no connection
-  within 4 seconds. Then Snake leaves that one out for a minute, or until the network or
-  the settings change. It does not go on to the next place if a `drop` refuses the
-  place, or if the tunnel to it is down. For UDP only the first place counts: nothing
+  The next place is tried if the one before has no address, or if none of its addresses
+  (up to four) takes a connection, which has about 4 seconds for each tunnel that can go
+  there. Then Snake leaves that place out for a minute, or until the network or the
+  settings change. It does not go on to the next place if a `drop` refuses the place, or
+  if the tunnel to it is down. A tunnel that is up but cannot carry the address (an IPv6
+  address, for one) does count as not reached. For UDP only the first place counts: nothing
   says that a packet did not arrive. Rules for a port go by the one that the app asked
   for; only a `drop` is asked again with the new address and port.
 - From version 2.1 on `on join("Home")` and `on leave("Home")` turn policies on and off

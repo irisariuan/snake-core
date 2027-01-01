@@ -6,6 +6,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -430,8 +431,8 @@ func (e *Engine) who(network string, src, dst netip.AddrPort) (config.App, bool)
 // Connections already open keep their route, but for those that a redirect:
 // rule leads elsewhere now (ledopen.go).
 func (e *Engine) Set(dec *decide.Engine, tunnels map[string]Tunnel) {
-	e.led.forgetFailed()
 	e.set(func() { e.dec, e.tunnels = dec, tunnels })
+	e.led.forgetFailed()
 	go e.endLed()
 }
 
@@ -821,6 +822,10 @@ type route struct {
 	// skipped says, per tunnel of the policy that cannot carry this
 	// connection, why not.
 	skipped []string
+	// missed: a tunnel of the policy is up, but does not carry this address.
+	missed bool
+	// each is how long each way may take, 0: DialTimeout.
+	each time.Duration
 	// elsewhere: tunnels are up, but none comes out in the policy's
 	// country.
 	elsewhere bool
@@ -1068,9 +1073,10 @@ func (e *Engine) routeLocked(v decide.Verdict, dst netip.Addr) route {
 			case !ok:
 				r.skipped = append(r.skipped, id+" is not connected")
 			case private(&r, dst) && !carries(t, dst):
-				r.closed = true
+				r.closed, r.missed = true, true
 				r.skipped = append(r.skipped, id+" does not lead to "+dst.String()+" (its AllowedIPs leave it out)")
 			case dst.IsValid() && !t.Has(dst):
+				r.missed = true
 				r.closed = r.closed || private(&r, dst) && !neverUp(t)
 				fam := "IPv6"
 				if dst.Unmap().Is4() {
@@ -1225,8 +1231,9 @@ func (e *Engine) dialUsual(ctx context.Context, r route, network string, dst net
 		return c, r.via, err
 	}
 	tried := append([]string(nil), r.skipped...)
+	each := cmp.Or(r.each, e.DialTimeout)
 	for _, nt := range r.tuns {
-		dctx, cancel := context.WithTimeout(ctx, e.DialTimeout)
+		dctx, cancel := context.WithTimeout(ctx, each)
 		c, err := nt.t.DialContext(dctx, network, dst.String())
 		cancel()
 		if err != nil && r.closed {
@@ -1239,7 +1246,7 @@ func (e *Engine) dialUsual(ctx context.Context, r route, network string, dst net
 			return c, nt.id, nil
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			err = fmt.Errorf("no answer within %v", e.DialTimeout)
+			err = fmt.Errorf("no answer within %v", each)
 		}
 		tried = append(tried, "through "+nt.id+": "+err.Error())
 	}

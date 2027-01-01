@@ -38,8 +38,8 @@ const (
 	ledMax    = 256
 )
 
-// ledPatience is how long the connections to one place may take if the rule names another
-// one to try: the program does not wait for ever.
+// ledPatience is how long each way to a place may take, for all of its addresses together,
+// if the rule names another one to try: the program does not wait for ever.
 var ledPatience = 4 * time.Second
 
 // noWay is why a connection was not tried where it was meant to go: that says nothing of
@@ -66,13 +66,25 @@ type ledCache struct {
 	mu     sync.Mutex
 	m      map[ledKey]ledEntry
 	failed map[ledFail]time.Time // until when each is left out
+	epoch  int                   // counts forgetFailed
 }
 
 // ledFail is a place that a policy's rule leads to and where nothing could be opened.
 type ledFail struct {
 	policy int
 	to     string
-	port   int // of the connection, before the rule changes it
+	port   int // that is connected to there
+}
+
+// An address of a place that did not answer leaves the others this part of the time at least.
+const ledPart = 4
+
+// portOf is the port that the redirect of v leads a connection to port to.
+func portOf(v decide.Verdict, port uint16) uint16 {
+	if v.RedirectPort != 0 {
+		return uint16(v.RedirectPort)
+	}
+	return port
 }
 
 // working is v with the first place that is not known to fail as the one to connect to. port
@@ -82,7 +94,7 @@ func (c *ledCache) working(v decide.Verdict, port uint16) decide.Verdict {
 		return v
 	}
 	for _, to := range append([]string{v.Redirect}, v.Else...) {
-		if !c.fails(v.Policy, to, port) {
+		if !c.fails(v.Policy, to, portOf(v, port)) {
 			return v.Led(to)
 		}
 	}
@@ -103,9 +115,20 @@ func (c *ledCache) fails(policy int, to string, port uint16) bool {
 	return false
 }
 
-func (c *ledCache) fail(policy int, port uint16, all []string) {
+func (c *ledCache) now() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.epoch
+}
+
+// fail keeps that nothing could be opened at port of all. since is now from before that
+// was tried: on another network it would say nothing.
+func (c *ledCache) fail(policy int, port uint16, all []string, since int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if since != c.epoch {
+		return
+	}
 	if c.failed == nil || len(c.failed) >= ledMax {
 		c.failed = map[ledFail]time.Time{}
 	}
@@ -117,6 +140,7 @@ func (c *ledCache) fail(policy int, port uint16, all []string) {
 func (c *ledCache) forgetFailed() {
 	c.mu.Lock()
 	c.failed = nil
+	c.epoch++
 	c.mu.Unlock()
 }
 
@@ -300,7 +324,7 @@ func (e *Engine) answerLed(ctx context.Context, start time.Time, app config.App,
 	case dnsmessage.TypeA, dnsmessage.TypeAAAA:
 		f := decide.Flow{App: app, Names: []string{name}, Lookup: true}
 		a, asked, err := e.ledAddrs(ctx, f, r.v, server, qu.Type)
-		for range r.v.Else {
+		for _, to := range slices.Clone(r.v.Else) {
 			// The next place only where this one has no address at all: else one would be led
 			// to one place by IPv4 and to another by IPv6.
 			if err == nil && len(a.addrs) == 0 {
@@ -311,7 +335,7 @@ func (e *Engine) answerLed(ctx context.Context, start time.Time, app config.App,
 			} else if !errors.Is(err, errNoAnswer) {
 				break
 			}
-			r.v = r.v.Led(r.v.Else[0])
+			r.v = r.v.Led(to)
 			rec.Verdict = r.v
 			a, asked, err = e.ledAddrs(ctx, f, r.v, server, qu.Type)
 		}
@@ -373,7 +397,7 @@ func (e *Engine) dialLed(ctx context.Context, f decide.Flow, r *route, network s
 		if by = e.names.ledBy(given, f.Names[0], was); by == "" && f.App.Device != "" {
 			by = e.deviceNames(f.App.Device).ledBy(given, f.Names[0], was)
 		}
-		if i := slices.Index(all, by); i > 0 && !e.led.fails(was.Policy, by, dst.Port()) {
+		if i := slices.Index(all, by); i > 0 && !e.led.fails(was.Policy, by, portOf(was, dst.Port())) {
 			all = append([]string{by}, slices.Delete(all, i, i+1)...)
 		}
 	}
@@ -381,24 +405,20 @@ func (e *Engine) dialLed(ctx context.Context, f decide.Flow, r *route, network s
 		all = all[:1] // nothing says that it does not arrive
 	}
 	// One deadline for the lookups and the waits for a tunnel, which must not
-	// begin anew each time. dial has its own.
-	ctx, cancel := context.WithTimeout(ctx, e.HoldTimeout+e.DialTimeout+time.Duration(len(all)-1)*ledPatience)
+	// begin anew each time. dial has its own, which comes on top of it where
+	// another place follows.
+	ctx, cancel := context.WithTimeout(ctx, e.HoldTimeout+e.DialTimeout+time.Duration(2*(len(all)-1)*(len(was.Tunnels)+1))*ledPatience)
 	defer cancel()
 	var failed error
+	since, asked := e.led.now(), dst.Port()
 	for i, to := range all {
 		one := netip.Addr{}
 		if to == by {
 			one = given
 		}
-		var patience time.Duration // 0: that of dial
-		if i < len(all)-1 {
-			patience = ledPatience
-		}
-		c, via, direct, next, err := e.dialOne(ctx, f, r, was.Led(to), network, dst, one, patience)
+		c, via, direct, next, err := e.dialOne(ctx, f, r, was.Led(to), network, dst, one, len(all) > 1, i < len(all)-1)
 		if err == nil {
-			if i > 0 {
-				e.led.fail(was.Policy, f.Port, all[:i])
-			}
+			e.led.fail(was.Policy, portOf(was, asked), all[:i], since)
 			return c, via, direct, nil
 		}
 		failed = cmpErr(failed, err)
@@ -410,28 +430,30 @@ func (e *Engine) dialLed(ctx context.Context, f decide.Flow, r *route, network s
 }
 
 // dialOne is dialLed for the place v.Redirect. given is the address that the program was
-// given for it, if it was. next: it cannot be reached there, and the next place may be tried.
-func (e *Engine) dialOne(ctx context.Context, f decide.Flow, r *route, v decide.Verdict, network string, dst *netip.AddrPort, given netip.Addr, patience time.Duration) (_ net.Conn, via string, direct, next bool, _ error) {
+// given for it, if it was; others: if it does not open there, the other addresses of the
+// place are tried too. short: another place follows, so the time is limited. next: it cannot
+// be reached there, and that one may be tried.
+func (e *Engine) dialOne(ctx context.Context, f decide.Flow, r *route, v decide.Verdict, network string, dst *netip.AddrPort, given netip.Addr, others, short bool) (_ net.Conn, via string, direct, next bool, _ error) {
 	server := e.resolverFor(f)
 	types := []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA}
 	if !dst.Addr().Unmap().Is4() {
 		slices.Reverse(types)
 	}
-	port := dst.Port()
-	if v.RedirectPort != 0 {
-		port = uint16(v.RedirectPort)
-	}
-	limited := patience > 0
+	port := portOf(v, dst.Port())
+	patience := ledPatience // of each way
 	tries := 0
 	next = true
 	var failed error
 	for _, typ := range types {
-		if given.IsValid() && given.Is4() != (typ == dnsmessage.TypeA) {
+		if given.IsValid() && !others && given.Is4() != (typ == dnsmessage.TypeA) {
 			continue
 		}
 		found, asked, err := answer{addrs: []netip.Addr{given}}, Record{}, error(nil)
-		if !given.IsValid() {
+		if !given.IsValid() || others {
 			found, asked, err = e.ledAddrs(ctx, f, v, server, typ)
+		}
+		if given.IsValid() && others && given.Is4() == (typ == dnsmessage.TypeA) {
+			found.addrs, err = append([]netip.Addr{given}, slices.DeleteFunc(slices.Clone(found.addrs), func(a netip.Addr) bool { return a == given })...), nil
 		}
 		if err != nil {
 			failed = cmpErr(failed, fmt.Errorf("%s could not be looked up: %w", v.Redirect, err))
@@ -446,8 +468,8 @@ func (e *Engine) dialOne(ctx context.Context, f decide.Flow, r *route, v decide.
 		if i := slices.Index(addrs, dst.Addr().Unmap()); i > 0 {
 			addrs = slices.Concat(addrs[i:], addrs[:i])
 		}
-		for _, a := range addrs {
-			if tries++; tries > ledTries || tries > 1 && (ctx.Err() != nil || limited && patience <= 0) {
+		for i, a := range addrs {
+			if tries++; tries > ledTries || tries > 1 && ctx.Err() != nil {
 				return nil, "block", false, next, failed
 			}
 			if v, no := e.blocksInto(f, found.chain, a); no {
@@ -468,17 +490,29 @@ func (e *Engine) dialOne(ctx context.Context, f decide.Flow, r *route, v decide.
 			}
 			to := netip.AddrPortFrom(a, port)
 			began := time.Now()
-			dctx, cancel := context.WithoutCancel(ctx), context.CancelFunc(func() {})
-			if limited {
-				dctx, cancel = context.WithTimeout(dctx, patience)
+			dctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+			ways := time.Duration(max(1, len(way.tuns)))
+			if way.thenDirect {
+				ways++
+			}
+			if short {
+				left := min(len(addrs)-i, ledTries-tries+1)
+				way.each = max(patience/time.Duration(left), ledPatience/ledPart)
+				cancel()
+				dctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), way.each*ways)
 			}
 			c, via, direct, err := e.dial(dctx, way, network, to)
-			cancel()
-			if patience -= time.Since(began); err == nil {
+			if err == nil {
+				context.AfterFunc(dctx, cancel) // a race goes on (race.go)
 				*dst = to
 				return c, via, direct, false, nil
 			}
-			failed, next = cmpErr(failed, err), next && unreached(err)
+			cancel()
+			patience -= time.Since(began) / ways
+			// A tunnel that is up and does not carry the address, or a router that
+			// takes no IPv6, is no reason to wait for a better time.
+			never := way.missed && !way.hold || way.router != nil && !a.Is4()
+			failed, next = cmpErr(failed, err), next && (never || unreached(err))
 		}
 	}
 	if failed == nil {
