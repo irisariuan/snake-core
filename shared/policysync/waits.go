@@ -52,7 +52,7 @@ func opensMore(c *config.Config, p config.Policy, was *config.Config, old config
 	if !slices.Equal(all.MITM, withListLines(was, old).MITM) || !sameContent(p.Content, old.Content) {
 		return true
 	}
-	return !sameTraffic(c, p, was, old) && (p.TakesNothing() || len(p.Content) > 0 || !allPlain(all.MITM))
+	return !sameTraffic(c, p, was, old) && (c.TakesNothing(p) || len(p.Content) > 0 || !allPlain(all.MITM))
 }
 
 // sameTraffic: they are for the same traffic, also by what is in their rule
@@ -113,7 +113,7 @@ func opensMoreHere(c *config.Config, p config.Policy, was *config.Config, old co
 		return true
 	}
 	led := setOf(was.Redirects(old))
-	return slices.ContainsFunc(c.Redirects(p), func(l string) bool { return !led[l] }) || !sameTraffic(c, p, was, old) && (p.TakesNothing() || !allPlain(mine))
+	return slices.ContainsFunc(c.Redirects(p), func(l string) bool { return !led[l] }) || !sameTraffic(c, p, was, old) && (c.TakesNothing(p) || !allPlain(mine))
 }
 
 // needsYes says whether the person has to agree to the MITM rules of p, which
@@ -176,7 +176,7 @@ func goingOn(c *config.Config, p config.Policy, was *config.Config, old *config.
 		if len(a.Texts) == 0 {
 			a.Lines = filter(a.Lines, isPlainName)
 		}
-		if p.TakesNothing() {
+		if c.TakesNothing(p) {
 			a = config.MITMAgreed{}
 		}
 	}

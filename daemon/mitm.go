@@ -518,6 +518,9 @@ func keepMITM(body []byte, was, now *config.Config, far bool) {
 		if !lines {
 			p.MITM = w.MITM
 			// Go leaves out empty lines: with rules it says itself whether they wait.
+			if _, says := sent.Policies[i]["mitm_held"]; says && !far && config.IsNewer(strings.Join(p.Domains, "\n")) {
+				continue // in version 2.1 there is nothing to send
+			}
 			p.MITMHeld = w.MITMHeld && (!content || len(p.MITM)+len(p.MITMLists) > 0 || p.MITMAuto) || content && p.MITMHeld
 		}
 	}

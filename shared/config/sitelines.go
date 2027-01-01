@@ -17,7 +17,7 @@ func (p *Policy) TakesNothing() bool {
 	if p.AllTraffic || len(p.Apps)+len(p.ExcludeApps)+len(p.ASNs)+len(p.CIDRs)+len(p.Lists) > 0 {
 		return false
 	}
-	return len(p.Domains) == 0 || IsNewer(hissText(p.Domains)) && !placesIn(hissText(p.Domains)).policy
+	return len(p.Domains) == 0 || IsNewer(hissText(p.Domains)) && !hasRules(hissText(p.Domains), hiss.Connections)
 }
 
 // siteLines checks a policy's lines, and leaves the empty ones out.

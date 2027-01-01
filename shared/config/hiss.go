@@ -171,7 +171,7 @@ func checkHissText(text string) error {
 			errs = []error{err}
 		}
 	}
-	if len(errs) == 0 && placesIn(text).mitm && IsNewer(text) {
+	if len(errs) == 0 && opensIn(text) {
 		tab, bad := interception.Compile(text, nil)
 		if errs = bad; len(errs) == 0 {
 			if err := notDone(tab.Set()); err != nil {

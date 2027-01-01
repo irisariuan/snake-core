@@ -341,7 +341,7 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 			}
 		}
 		own := p.Enabled
-		if p.TakesNothing() && sitelist.Says(c.LinesInUse(p)) {
+		if c.TakesNothing(p) && sitelist.Says(c.LinesInUse(p)) {
 			e.rests = append(e.rests, policy{p: p, own: own})
 		}
 		p = ways[0]

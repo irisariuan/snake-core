@@ -100,6 +100,39 @@ func TestOneTextWaits(t *testing.T) {
 	}
 }
 
+// "*" has no sites where the policy's rules are not used, also while others wait.
+func TestOneTextUnusedRules(t *testing.T) {
+	was, old := oneText(t, "@rules 2.1\nbank.example\n@place mitm {\n  *\n  a.example\n}")
+	old.AllTraffic = true
+	was.Policies[0] = old
+	a, _ := was.Agree(old)
+	p := old
+	p.MITMHeld, p.MITMAgreed = true, &a
+	c := *was
+	c.Policies = []Policy{p}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []*Config{was, &c} {
+		if opens(t, c, 1, "bank.example") || !opens(t, c, 1, "a.example") {
+			t.Errorf("waits %v: bank.example is opened", c.Policies[0].MITMHeld)
+		}
+	}
+}
+
+// A policy and its lists that have only MITM rules take no traffic.
+func TestTakesNothing(t *testing.T) {
+	const tab = "@rules 2.1\n@place mitm\na.example"
+	for _, x := range []struct {
+		own, list string
+		want      bool
+	}{{"@rules 2.1" + block, tab, true}, {"@rules 2.1", tab, true}, {"@rules 2.1", "@rules 2.1\nb.example", false}, {"@rules 2.1", "b.example", false}, {"@rules 2.1\nb.example", tab, false}} {
+		if c, p := oneText(t, x.own, x.list); c.TakesNothing(p) != x.want {
+			t.Errorf("%q %q: %v", x.own, x.list, !x.want)
+		}
+	}
+}
+
 // What the person is asked about again.
 func TestTabMark(t *testing.T) {
 	const star, one = "\n@place mitm {\n  *\n}", "\n@place mitm {\n  c.example -> record\n}"
@@ -117,6 +150,9 @@ func TestTabMark(t *testing.T) {
 		{"var v = false\na.example\n@place mitm {\n  c.example and $v -> drop\n}", "var v = false\na.example\na.example -> set($v, true)\n@place mitm {\n  c.example and $v -> drop\n}", false},
 		{"a.example\n@place mitm {\n  a.example/ads -> drop\n}", "a.example\nb.example\n@place mitm {\n  a.example/ads -> drop\n}", true},
 		{"a.example\n@place mitm {\n  ** -> record\n}", "a.example\nb.example\n@place mitm {\n  ** -> record\n}", false},
+		{"a.example\n@place mitm {\n  cdn-?.example\n}", "bank.example\n@place mitm {\n  cdn-?.example\n}", false},
+		{"a.example\n@place mitm {\n  bank.example and *\n}", "bank.example\n@place mitm {\n  bank.example and *\n}", false},
+		{"a.example\n@place mitm {\n  bank.example\n  !*\n}", "b.example\n@place mitm {\n  bank.example\n  !*\n}", false},
 	} {
 		was, old := oneText(t, "@rules 2.1\n"+x.was)
 		c, p := oneText(t, "@rules 2.1\n"+x.now)

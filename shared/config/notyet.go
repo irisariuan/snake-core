@@ -28,7 +28,7 @@ func elsewhere(text string) error {
 	all := func(what string) error {
 		return &hiss.Error{End: len(strings.SplitAfterN(text, "\n", 2)[0]), Text: what}
 	}
-	if placesIn(text).policy {
+	if hasRules(text, hiss.Connections) {
 		return all("in the MITM tab, version 2.1 needs the line @place mitm below @rules 2.1, and no other rules")
 	}
 	return nil

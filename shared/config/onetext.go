@@ -18,39 +18,42 @@ import (
 // stand in there, in "@place mitm { }", and so they can in a rule list. Policy.MITM is
 // empty then, but for the person's own rules for a policy from a router.
 
-// holds are the places that a text in version 2.1 has rules for.
-type holds struct{ policy, mitm bool }
-
-// held are the answers of placesIn for the last texts.
+// held are the last answers of hasRules, by the place and the text.
 var held = struct {
 	sync.Mutex
-	m map[[sha256.Size]byte]holds
-}{m: map[[sha256.Size]byte]holds{}}
+	m map[[sha256.Size]byte]bool
+}{m: map[[sha256.Size]byte]bool{}}
 
-// placesIn: a mistake counts as a rule.
-func placesIn(text string) holds {
+// hasRules: a text in version 2.1 has rules for the place. A mistake counts as one.
+func hasRules(text string, place *hiss.Place) bool {
+	mitm := place == hiss.Interception
 	if !IsNewer(text) {
-		return holds{policy: true}
+		return !mitm
 	}
-	if !strings.Contains(text, "mitm") { // only so is that place named
-		return holds{policy: strings.Contains(text, "->") || ruled(text, hiss.Connections)}
+	if mitm && !strings.Contains(text, "mitm") { // only so is that place named
+		return false
 	}
-	key := sha256.Sum256([]byte(text))
+	if !mitm && !strings.Contains(text, "mitm") && strings.Contains(text, "->") {
+		return true
+	}
+	key := sha256.Sum256([]byte(fmt.Sprint(mitm, text)))
 	held.Lock()
-	at, ok := held.m[key]
+	yes, ok := held.m[key]
 	held.Unlock()
 	if ok {
-		return at
+		return yes
 	}
-	at = holds{ruled(text, hiss.Connections), ruled(text, hiss.Interception)}
+	yes = ruled(text, place)
 	held.Lock()
 	defer held.Unlock()
 	if len(held.m) >= 256 {
 		clear(held.m)
 	}
-	held.m[key] = at
-	return at
+	held.m[key] = yes
+	return yes
 }
+
+func opensIn(text string) bool { return hasRules(text, hiss.Interception) }
 
 func ruled(text string, place *hiss.Place) bool {
 	s, errs := hiss.Compile(text, place)
@@ -71,7 +74,7 @@ func (c *Config) TabTexts(p Policy) (out []string) {
 		return out
 	}
 	add := func(lines []string) {
-		if text := hissText(lines); IsNewer(text) && placesIn(text).mitm {
+		if text := hissText(lines); opensIn(text) {
 			out = append(out, text)
 		}
 	}
@@ -116,9 +119,9 @@ func (c *Config) tabMark(p Policy, texts []string) string {
 	wide := len(s.Vars) > 0
 	for _, r := range s.Rules {
 		fmt.Fprintf(h, "%v %q\n", r.Out, r.Key())
-		wide = wide || !r.Out && reachOf(r.Target) != named
+		wide = wide || !r.Out && reachOf(r.Target) != named || hasStar(r.Target)
 	}
-	fmt.Fprintln(h, p.TakesNothing())
+	fmt.Fprintln(h, c.TakesNothing(p))
 	if wide {
 		fmt.Fprintln(h, c.Traffic(p))
 	}
@@ -149,7 +152,7 @@ func reachOf(n *hiss.Node) reach {
 		switch text := n.String(); {
 		case text == "*":
 			return policys
-		case !strings.ContainsAny(text, "*~") && !strings.HasPrefix(text, "/"):
+		case !strings.ContainsAny(text, "*?~") && !strings.HasPrefix(text, "/"):
 			return named
 		}
 	case hiss.OpOr:
@@ -166,6 +169,23 @@ func reachOf(n *hiss.Node) reach {
 		return out
 	}
 	return any_
+}
+
+// hasStar: whether the rule fits goes by what the policy names.
+func hasStar(n *hiss.Node) bool {
+	return n.Op == hiss.OpSite && n.String() == "*" || slices.ContainsFunc(n.Kids, hasStar)
+}
+
+// TakesNothing is Policy.TakesNothing for a policy whose rule lists have only MITM rules,
+// too.
+func (c *Config) TakesNothing(p Policy) bool {
+	if len(p.Lists) > 0 && p.inHiss() && !slices.ContainsFunc(p.Lists, func(n string) bool {
+		l, ok := c.List(n)
+		return ok && (len(l.ASNs)+len(l.CIDRs) > 0 || hasRules(hissText(l.Domains), hiss.Connections))
+	}) {
+		p.Lists = nil
+	}
+	return p.TakesNothing()
 }
 
 // Traffic is the same for policies in Hiss that are for the same connections.
@@ -191,8 +211,10 @@ func (c *Config) Agree(p Policy) (a MITMAgreed, ok bool) {
 		return a, false
 	}
 	a = MITMAgreed{Content: p.Content, Auto: p.MITMAuto, Redirects: c.Redirects(p), Mark: mark}
-	if texts, err := c.HissTexts(p); err == nil {
-		a.Lines, a.Texts = p.MITM, texts
+	if p.From != nil { // the router carried out those in its text
+		a.Lines = p.MITM
+	} else if texts, err := c.HissTexts(p); err == nil {
+		a.Lines, a.Texts, a.Unused = p.MITM, texts, p.AllTraffic && !p.AllTrafficRules
 	}
 	return a, true
 }
@@ -203,7 +225,7 @@ func (a *MITMAgreed) texts() (out []string) {
 		out = append(out, hissText(a.Lines))
 	}
 	for _, t := range a.Texts {
-		if IsNewer(t) && placesIn(t).mitm {
+		if opensIn(t) {
 			out = append(out, t)
 		}
 	}
@@ -212,6 +234,9 @@ func (a *MITMAgreed) texts() (out []string) {
 
 // set are the rules for connections that were agreed to along with them.
 func (a *MITMAgreed) set() (*hiss.Set, error) {
+	if a.Unused {
+		return &hiss.Set{}, nil
+	}
 	d, errs := ruleset.CompileHissAll(a.Texts, nil)
 	return d.Set(), errors.Join(errs...)
 }
@@ -238,4 +263,52 @@ func (c *Config) TabError(p Policy) error {
 		return errs[0]
 	}
 	return CheckHissApps(d.Set())
+}
+
+// HoldTab has the MITM rules of p wait for the person's yes if they are in version 2.1 and
+// not those that it had as old, in the settings was, which go on meanwhile.
+func (c *Config) HoldTab(p *Policy, was *Config, old Policy) {
+	if p.MITMHeld || c.TabMark(*p) == "" || c.SameTab(*p, was, old) {
+		return
+	}
+	p.MITMHeld, p.MITMAgreed = true, nil
+	if old.MITMHeld || !was.HasTab(old) {
+		return
+	}
+	a, ok := was.Agree(old)
+	if !ok {
+		a = MITMAgreed{Lines: old.MITM, Content: old.Content, Auto: old.MITMAuto, Redirects: was.Redirects(old)}
+	}
+	if c.Traffic(*p) != was.Traffic(old) && (len(a.Texts) == 0 || a.AnySite()) {
+		return // for other connections they would open other sites
+	}
+	p.MITMAgreed = &a
+}
+
+// JoinTab makes one text of a policy in version 2.1 that was a router's and has a MITM tab
+// of the person's. Where that cannot be, both stay.
+func (p *Policy) JoinTab() {
+	if !p.twoTexts() || !IsHiss(p.Domains) || !IsHiss(p.MITM) {
+		return
+	}
+	text, tab := hissText(p.Domains), hissText(p.MITM)
+	if !IsNewer(text) {
+		return
+	}
+	if !IsNewer(tab) {
+		up := hiss.Upgrade("", tab)
+		if slices.ContainsFunc(up.Notes, func(n hiss.UpgradeNote) bool { return n.Lost }) {
+			return
+		}
+		tab = up.Text
+	}
+	lines := strings.Split(strings.TrimSpace(tab), "\n")[1:]
+	if i := slices.IndexFunc(lines, func(l string) bool { return slices.Equal(strings.Fields(l), []string{"@place", "mitm"}) }); i >= 0 {
+		lines = append(slices.Clone(lines), "}")
+		lines[i] = "@place mitm {"
+	}
+	all := slices.Concat(p.Domains, lines)
+	if checkHissText(hissText(all)) == nil {
+		p.Domains, p.MITM = all, nil
+	}
 }

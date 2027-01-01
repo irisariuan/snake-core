@@ -26,6 +26,8 @@ type MITMAgreed struct {
 	// rules in version 2.1, and Mark is its Config.TabMark.
 	Texts []string `json:"texts,omitempty"`
 	Mark  string   `json:"mark,omitempty"`
+	// Unused: the policy took all traffic without its rules, so "*" had no sites.
+	Unused bool `json:"unused,omitempty"`
 }
 
 // agreed checks what a policy goes on with; nil: nothing. What cannot be read
@@ -44,7 +46,7 @@ func (p *Policy) agreed() *MITMAgreed {
 	if err != nil {
 		return nil
 	}
-	now := &MITMAgreed{lines, rules, a.Auto, slices.Clone(a.Redirects), slices.Clone(a.Texts), a.Mark}
+	now := &MITMAgreed{lines, rules, a.Auto, slices.Clone(a.Redirects), slices.Clone(a.Texts), a.Mark, a.Unused}
 	if len(a.Texts) > 0 {
 		if _, err := a.set(); err != nil {
 			return nil
@@ -67,6 +69,9 @@ func SameAgreed(a, b *MITMAgreed) bool {
 // those the person agreed to before while these wait.
 func (c *Config) LinesInUse(p Policy) []string {
 	if !p.MITMHeld {
+		if texts := c.TabTexts(p); len(texts) > 0 {
+			return strings.Split(strings.Join(texts, "\n"), "\n")
+		}
 		return c.SiteLines(p)
 	}
 	if p.inHiss() {

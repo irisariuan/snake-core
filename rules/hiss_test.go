@@ -202,7 +202,7 @@ func TestHissOneText(t *testing.T) {
 // A list from elsewhere can have MITM rules, but none that runs an extension.
 func TestReadHissTab(t *testing.T) {
 	for rule, bad := range map[string]bool{"a.example -> record": false, "a.example -> run(\"Kids\")": true} {
-		if _, err := readHiss([]string{"@rules 2.1", "@place mitm", rule}); (err != nil) != bad {
+		if got, err := readHiss([]string{"@rules 2.1", "@place mitm", rule}); (err != nil) != bad || !bad && got.MITM != 1 {
 			t.Errorf("%s: %v", rule, err)
 		}
 	}

@@ -466,6 +466,13 @@ func fit(cfg *config.Config, states map[string]*followed, current, accept bool) 
 		f.put(&out, saved, x, &next)
 	}
 	if !accept {
+		// The router may have put other MITM rules in a list that an own policy uses.
+		for i := range out.Policies {
+			p := &out.Policies[i]
+			if k := slices.IndexFunc(cfg.Policies, func(w config.Policy) bool { return w.ID == p.ID }); k >= 0 && p.From == nil {
+				out.HoldTab(p, cfg, cfg.Policies[k])
+			}
+		}
 		out.HoldRedirects(cfg, func(p config.Policy) config.Policy {
 			if i := slices.IndexFunc(cfg.Policies, func(w config.Policy) bool { return w.ID == p.ID }); i >= 0 {
 				return cfg.Policies[i]
@@ -508,7 +515,11 @@ func (f *followed) leave(cfg *config.Config, key string, x found, next *newIDs) 
 	f.put(cfg, config.Router{Key: key}, x, next) // without a tunnel to it
 	for i := range cfg.Policies {
 		if p := &cfg.Policies[i]; p.From != nil && p.From.Router == key {
+			was := *p
 			p.From, p.AtRouters = nil, nil // which is new, see policy
+			// The router carried out the MITM rules in its text.
+			p.JoinTab()
+			cfg.HoldTab(p, cfg, was)
 		}
 	}
 	for i := range cfg.Folders {
@@ -762,6 +773,8 @@ func makeOwn(cfg *config.Config, states map[string]*followed, id int, keep bool)
 	if config.IsHiss(p.Domains) && slices.Contains(config.ExtensionsIn(p.Domains), noExtension) {
 		return errors.New("its rules ask for an extension by a name that is put together or a parameter, so they cannot ask your copy of it: write the name itself into extension(...) on the router first")
 	}
+	p.JoinTab()
+	cfg.HoldTab(&p, cfg, cfg.Policies[i]) // the router carried out the MITM rules in its text
 	if keep {
 		p.ID = 1
 		for _, x := range cfg.Policies {

@@ -1,0 +1,101 @@
+package daemon
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/follow"
+)
+
+const mitmBlock = "\n@place mitm {\n  bank.example\n}"
+
+func inLines(s string) []string { return strings.Split(s, "\n") }
+
+// inUse are the MITM rules that a policy opens sites by, and whether others wait.
+func inUse(t *testing.T, c *config.Config, name string) (string, bool) {
+	p := policyNamed(t, c, name)
+	return strings.Join(c.Intercepts()[p.ID].Hiss, "\n"), p.MITMHeld
+}
+
+// The MITM rules in the text of a router's policy are carried out there. They come into
+// use here, where the policy becomes the person's own, only with their yes.
+func TestRouterMITMRulesWait(t *testing.T) {
+	for _, tab := range []string{"", "@rules 2.1\n@place mitm\nown.example", "@rules 2\nown.example"} {
+		r := routerPolicies()
+		r.Policies[0].Domains, r.Policies[0].Lists = inLines("@rules 2.1\nanime.example"+mitmBlock), nil
+		c, m := fitted(t, followConfig(), map[string]*followed{testRouter: {Policies: r}})
+		if tab != "" {
+			i := slices.IndexFunc(c.Policies, func(p config.Policy) bool { return p.Name == "Anime" })
+			c.Policies[i].MITM = inLines(tab)
+			c, m = fitted(t, c, m)
+		}
+		if use, held := inUse(t, c, "Anime"); use != tab || held {
+			t.Errorf("%q: followed: %q %v", tab, use, held)
+		}
+		own, _ := copyConfig(c)
+		states := cloneFollowed(m)
+		if err := makeOwn(own, states, policyNamed(t, own, "Anime").ID, false); err != nil {
+			t.Fatal(err)
+		}
+		own, _ = fit(own, states, false, false)
+		gone, _ := copyConfig(c)
+		gone.Routers = nil
+		left, _ := fit(gone, m, true, true)
+		for what, now := range map[string]*config.Config{"made own": own, "router gone": left} {
+			if err := now.Validate(); err != nil {
+				t.Errorf("%q: %s: %v", tab, what, err)
+			}
+			if use, held := inUse(t, now, "Anime"); use != tab || !held {
+				t.Errorf("%q: %s: in use %q, waits %v", tab, what, use, held)
+			}
+			if p := policyNamed(t, now, "Anime"); len(p.MITM) > 0 || tab != "" && !strings.Contains(strings.Join(p.Domains, "\n"), "own.example") {
+				t.Errorf("%q: %s: not one text: %q %q", tab, what, p.Domains, p.MITM)
+			}
+		}
+	}
+}
+
+// Nor do those that the router puts in a list which an own policy uses.
+func TestRouterListMITMRulesWait(t *testing.T) {
+	with := func(list string) follow.Policies {
+		r := routerPolicies()
+		r.Lists[0].Domains, r.Policies[0].Domains = inLines("@rules 2.1\nfilms.example"+list), inLines("@rules 2.1\nanime.example")
+		return r
+	}
+	for _, own := range []string{"", "\n@place mitm {\n  my.example\n}"} {
+		c, m := fitted(t, followConfig(), map[string]*followed{testRouter: {Policies: with("")}})
+		i := slices.IndexFunc(c.RuleLists, func(l config.RuleList) bool { return l.From != nil })
+		c.Policies = append(slices.Clone(c.Policies), config.Policy{ID: 90, Name: "My", Enabled: true, Action: config.ActionDirect, Lists: []string{c.RuleLists[i].Name}, Domains: inLines("@rules 2.1\nmy.example" + own)})
+		c, m = fitted(t, c, m)
+		before, held := inUse(t, c, "My")
+		if held {
+			t.Error("waits by itself")
+		}
+		m[testRouter].Policies = with(mitmBlock)
+		out, _ := fitted(t, c, m)
+		if use, held := inUse(t, out, "My"); use != before || !held {
+			t.Errorf("%q: in use %q, waits %v", own, use, held)
+		}
+	}
+}
+
+// An app says yes with mitm_held: the policy has no mitm that it could send.
+func TestYesInOneText(t *testing.T) {
+	was := config.Default()
+	was.Policies = []config.Policy{{ID: 1, UID: "u", Name: "p", Action: config.ActionDirect, Domains: inLines("@rules 2.1\na.example" + mitmBlock), MITMHeld: true}}
+	if err := was.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for sent, held := range map[string]bool{"": true, `"mitm_held":false,`: false} {
+		now, _ := copyConfig(was)
+		now.Policies[0].MITMHeld = false
+		text, _ := json.Marshal(now.Policies[0].Domains)
+		keepMITM([]byte(`{"policies":[{`+sent+`"id":1,"domains":`+string(text)+`}]}`), was, now, false)
+		if now.Policies[0].MITMHeld != held {
+			t.Errorf("%q: waits %v", sent, !held)
+		}
+	}
+}
