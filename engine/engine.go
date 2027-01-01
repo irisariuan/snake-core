@@ -6,6 +6,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -431,6 +432,7 @@ func (e *Engine) who(network string, src, dst netip.AddrPort) (config.App, bool)
 // rule leads elsewhere now (ledopen.go).
 func (e *Engine) Set(dec *decide.Engine, tunnels map[string]Tunnel) {
 	e.set(func() { e.dec, e.tunnels = dec, tunnels })
+	e.led.forgetFailed()
 	go e.endLed()
 }
 
@@ -588,6 +590,7 @@ var HomeWait = 3 * time.Second
 func (e *Engine) NetworkChanged() {
 	e.sniffed.forgetRefusals()
 	e.names.forgetResolvers()
+	e.led.forgetFailed()
 }
 
 // AwaitHome says that the network changed and SetHome will follow
@@ -819,6 +822,10 @@ type route struct {
 	// skipped says, per tunnel of the policy that cannot carry this
 	// connection, why not.
 	skipped []string
+	// missed: a tunnel of the policy is up, but does not carry this address.
+	missed bool
+	// each is how long each way may take, 0: DialTimeout.
+	each time.Duration
 	// elsewhere: tunnels are up, but none comes out in the policy's
 	// country.
 	elsewhere bool
@@ -915,16 +922,19 @@ func (e *Engine) planLocked(f decide.Flow, opening bool) route {
 	var v decide.Verdict
 	if !paused || e.pause.KeepKill {
 		v = e.dec.Decide(f)
+		if f.Network != "udp" { // of a datagram nothing says that it did not arrive
+			v = e.led.working(v, f.Port)
+		}
 	}
 	if f.Into != "" && v.Action != config.ActionBlock {
 		v = v.Likely(false) // where an extension failed, the way it may have wanted
 	}
 	if f.Into != "" && v.Matched && v.Action == config.ActionDirect && f.Lead.IsPrivate() {
-		v.Redirect = f.Into // its address turned out to be one of this network
+		v.Redirect, v.RedirectPort, v.Else = f.Into, 0, nil // its address turned out to be one of this network
 	} else if f.Into != "" && viaTunnel(v) {
 		// Not directly: the policy says nothing about that site then, and
 		// its own may have a kill switch (elsewhere.go).
-		v.Redirect, v.KillSwitch = f.Into, true
+		v.Redirect, v.RedirectPort, v.Else, v.KillSwitch = f.Into, 0, nil, true
 	}
 	if paused && !v.Matched {
 		return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: "Paused", Unanswered: v.Unanswered, Perhaps: v.Perhaps}, via: "direct", kept: e.pause.KeepKill}
@@ -1063,9 +1073,10 @@ func (e *Engine) routeLocked(v decide.Verdict, dst netip.Addr) route {
 			case !ok:
 				r.skipped = append(r.skipped, id+" is not connected")
 			case private(&r, dst) && !carries(t, dst):
-				r.closed = true
+				r.closed, r.missed = true, true
 				r.skipped = append(r.skipped, id+" does not lead to "+dst.String()+" (its AllowedIPs leave it out)")
 			case dst.IsValid() && !t.Has(dst):
+				r.missed = true
 				r.closed = r.closed || private(&r, dst) && !neverUp(t)
 				fam := "IPv6"
 				if dst.Unmap().Is4() {
@@ -1214,14 +1225,15 @@ func (e *Engine) dialUsual(ctx context.Context, r route, network string, dst net
 	if r.router != nil {
 		m, err := r.router.Mark(dst)
 		if err != nil {
-			return nil, "block", err
+			return nil, "block", noWay{err}
 		}
 		c, err := e.dialDirect(tag.With(ctx, m), network, dst)
 		return c, r.via, err
 	}
 	tried := append([]string(nil), r.skipped...)
+	each := cmp.Or(r.each, e.DialTimeout)
 	for _, nt := range r.tuns {
-		dctx, cancel := context.WithTimeout(ctx, e.DialTimeout)
+		dctx, cancel := context.WithTimeout(ctx, each)
 		c, err := nt.t.DialContext(dctx, network, dst.String())
 		cancel()
 		if err != nil && r.closed {
@@ -1234,7 +1246,7 @@ func (e *Engine) dialUsual(ctx context.Context, r route, network string, dst net
 			return c, nt.id, nil
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			err = fmt.Errorf("no answer within %v", e.DialTimeout)
+			err = fmt.Errorf("no answer within %v", each)
 		}
 		tried = append(tried, "through "+nt.id+": "+err.Error())
 	}
@@ -1507,7 +1519,7 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 	inside, outside := in, out
 	end := func() { ours.Store(true); inside.Close(); outside.Close() }
 	if own == nil {
-		defer e.ledOpen(still, f, r.v.Redirect, end)()
+		defer e.ledOpen(still, f, r.v, end)()
 	}
 	if own == nil && (dst.Port() == 80 || e.intercepts(app, opener, dst)) {
 		var done bool
@@ -1836,7 +1848,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	e.record(rec)
 	defer e.sessions.Opened(app.Device, chain, dst.Addr()).Close()
 	defer e.calls.opened(app, rec.Verdict)()
-	defer e.ledOpen(still, f, r.v.Redirect, func() { in.Close(); out.Close() })()
+	defer e.ledOpen(still, f, r.v, func() { in.Close(); out.Close() })()
 	e.relayUDP(in, out)
 }
 

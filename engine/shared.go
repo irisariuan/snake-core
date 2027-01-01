@@ -54,7 +54,7 @@ func (e *Engine) namesFor(app config.App, n *names, network string, dst netip.Ad
 		// Where an extension failed, one may be kept more than another.
 		maybe := len(r.v.Perhaps) > 0
 		shared = shared || g > first || r.v.Rule == "leak:doh" || maybe || unsure
-		if r.v.Redirect != "" && r.v.Redirect != o.ledTo {
+		if r.v.Redirect != "" && !r.v.Leads(o.ledTo) {
 			continue // the rule leads its connections elsewhere, not those of the others
 		}
 		if g > best {

@@ -53,7 +53,7 @@ marked thing or rule under a new name gets the mark too. To remove a mark, send
 
 | Call | | What it does |
 |---|---|---|
-| `GET /v1/records` | C | The recent connections |
+| `GET /v1/records` | C | The recent connections. In the `verdict` of one that a rule leads elsewhere, `redirect` is the place it was led to, `redirect_port` the port there if the rule names one, and `redirect_else` are the other places of the rule |
 | `GET /v1/logs` | C | The helper's log |
 | `POST /v1/test` | C | Where a connection would go |
 | `POST /v1/lookup` | C | Asks DNS |

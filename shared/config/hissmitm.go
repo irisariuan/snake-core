@@ -220,7 +220,7 @@ func (c *Config) hissNeeds(p Policy) ([]NeedSite, error) {
 		if to == nil {
 			continue
 		}
-		if _, err := netip.ParseAddr(strings.TrimPrefix(to.Arg("to").Text, "=")); err == nil {
+		if all, _ := to.Leads(); !slices.ContainsFunc(all, func(l string) bool { _, err := netip.ParseAddr(l); return err != nil }) {
 			continue // the server there is asked for the old name
 		}
 		src := texts[r.Part]

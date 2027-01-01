@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
@@ -41,10 +42,8 @@ func (e *Engine) SetMITM(m *mitm.Proxy) {
 // config.Led of it for one that a rule leads to another name. (At an address the
 // server is asked for the old name, and needs no other certificate.)
 func (e *Engine) opener(v decide.Verdict) int {
-	if v.Policy != 0 && v.Redirect != "" {
-		if _, err := netip.ParseAddr(v.Redirect); err != nil {
-			return config.Led(v.Policy)
-		}
+	if v.Policy != 0 && v.Redirect != "" && slices.ContainsFunc(append([]string{v.Redirect}, v.Else...), isName) {
+		return config.Led(v.Policy) // whichever of them it is led to
 	}
 	if v.Policy != 0 {
 		return v.Policy
@@ -52,6 +51,12 @@ func (e *Engine) opener(v decide.Verdict) int {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	return e.dec.Rest(e.at)
+}
+
+// isName says whether a redirect to to leads to a name, and not to an address.
+func isName(to string) bool {
+	_, err := netip.ParseAddr(to)
+	return err != nil
 }
 
 // openerOf is opener for a site whose name was found out after the way of its
@@ -191,9 +196,11 @@ func (e *Engine) interceptPlain(f decide.Flow, r route, dst netip.AddrPort, in, 
 		one := f
 		one.Names = []string{req.Host}
 		still := e.unchanged()
-		if v := e.planOr(one, false).v; v.Policy == r.v.Policy && v.Redirect != "" && e.names.wasLed(dst.Addr(), req.Host, v.Redirect) {
-			r.v = v
-			defer e.ledOpen(still, one, v.Redirect, end)()
+		if v := e.planOr(one, false).v; v.Policy == r.v.Policy && v.Redirect != "" {
+			if to := e.names.ledBy(dst.Addr(), req.Host, v); to != "" && (v.RedirectPort == 0 || v.RedirectPort == int(dst.Port())) {
+				r.v = v.Led(to)
+				defer e.ledOpen(still, one, r.v, end)()
+			}
 		}
 	}
 	if !e.mitm.WantsPlain(f.App, e.opener(r.v), req.Host) {
@@ -219,7 +226,7 @@ func (e *Engine) interceptPlain(f decide.Flow, r route, dst netip.AddrPort, in, 
 // address, which would be taken for it.
 func (e *Engine) ledSite(f decide.Flow, v decide.Verdict, name string) (string, mitm.Ask) {
 	f.Names = []string{name}
-	if now := e.planOr(f, false).v; now.Policy != v.Policy || now.Redirect != v.Redirect {
+	if now := e.planOr(f, false).v; now.Policy != v.Policy || !now.Leads(v.Redirect) {
 		return "", nil
 	}
 	return v.Redirect, func(ctx context.Context, network string, q []byte) []byte {

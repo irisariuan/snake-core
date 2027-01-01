@@ -17,8 +17,8 @@ func TestNotYet(t *testing.T) {
 		text string
 		not  string
 	}{
-		{false, "a.example -> redirect(x.example, port: 8443)", "redirect"},
-		{false, "a.example -> redirect(x.example else y.example)", "redirect"},
+		{false, "a.example -> redirect(x.example, port: 8443)", ""},
+		{false, "a.example -> redirect(x.example else y.example)", ""},
 		{false, "on join(\"Home\") -> turn_off(\"X\")", ""},
 		{false, "on join(\"Home\") -> set($v, 1)\nvar v = 0", ""},
 		{false, "a.example\n@place mitm {\n  a.example -> drop\n}", "MITM tab"},
@@ -55,5 +55,19 @@ func TestNotYet(t *testing.T) {
 	}
 	if err := NotYet("@rules 2\na.example", &hiss.Set{}, hiss.Connections); err != nil {
 		t.Error(err)
+	}
+}
+
+// A site that a rule leads to one of several places needs interception if one of them is
+// another name.
+func TestNeedsElse(t *testing.T) {
+	c := Default()
+	c.MITM.On = true
+	for to, want := range map[string]int{"192.0.2.1 else 192.0.2.2": 0, "192.0.2.1 else x.example": 1, "x.example else 192.0.2.1": 1} {
+		p := Policy{ID: 1, Name: "p", Enabled: true, Domains: []string{"@rules 2.1", "a.example -> redirect(" + to + ")"}}
+		c.Policies = []Policy{p}
+		if got, err := c.MITMNeeds(p); err != nil || len(got) != want {
+			t.Errorf("%s: %v %v", to, got, err)
+		}
 	}
 }

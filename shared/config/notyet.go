@@ -40,11 +40,6 @@ func elsewhere(text string, place *hiss.Place) error {
 func notDone(set *hiss.Set) error {
 	for _, r := range set.Rules {
 		wrong := func(what string) error { return &hiss.Error{Pos: r.Pos, End: r.End, Text: what} }
-		if d := r.Does("redirect"); d != nil {
-			if to, port := d.Leads(); len(to) > 1 || port != 0 {
-				return wrong("redirect(...) cannot have a port or else here yet")
-			}
-		}
 		if slices.ContainsFunc(r.Do, func(d *hiss.Do) bool { return d.After != nil && d.After.Name == "run" }) {
 			return wrong("then cannot stand behind run(...) yet")
 		}
