@@ -1021,7 +1021,14 @@ Rules are in version 2 if their first line is `@rules 2`. All others are in vers
   Then the rules, those for single apps too, count for these apps only.
 - A policy's MITM tab has the same version as its rules, and its own first line
   `@rules 2`. If one of the two is empty, the other can be in either version.
-- Lists of MITM rules stay in version 1. A policy in version 2 cannot use them.
+- From version 2.1 on a policy has one text. Its MITM rules stand there in
+  `@place mitm { }`, and its MITM tab is empty. The names above count in both. Only for a
+  policy from a followed router your own MITM rules stay in a tab. A policy that has only
+  MITM rules takes no traffic, and they count for what no policy takes.
+- A rule list in version 2.1 can have such a block too, or only MITM rules, below the line
+  `@place mitm`. They count for each policy that uses the list as if they stood in its own
+  text, also for one in version 2 that has a MITM tab.
+- Lists of MITM rules alone stay in version 1. A policy in version 2 cannot use them.
 - The MITM tab of a policy from a followed router stays in version 1 as long as the
   router's rules are.
 - A MITM tab in version 2 counts as a whole. If rules come from another device and
@@ -1029,6 +1036,13 @@ Rules are in version 2 if their first line is `@rules 2`. All others are in vers
   the policy still takes the same traffic. If its other rules, apps or lists changed
   too, or a `redirect` came that you have not agreed to, nothing is opened for the
   policy until you say yes. Then the tab blocks nothing either.
+- MITM rules in version 2.1 that come from another device wait for your yes if they say
+  something else than before. What counts is what they mean, with all that names stand
+  for: a comment does not ask you again. If one is for `*`, `**` or a pattern, or uses a
+  `var`, a change of what the policy takes does. The policy's other rules count at once.
+  Until you say yes, the whole text from before decides what is opened, and `*` has the
+  sites that it had then. But nothing is opened if a rule in it is for `**` or a pattern
+  and the policy takes other traffic now, or if a new `redirect` came.
 - In the MITM tab, `port` is not known, and `protocol` is always `tcp`, as QUIC is
   not intercepted. Content rules that are kept apart from the tab
   (`Policy.content`) are done before those of the tab.

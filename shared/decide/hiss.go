@@ -11,6 +11,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/extension"
 	"github.com/irisariuan/snake-core/shared/extension/ask"
 	hiss "github.com/irisariuan/snake-hiss"
+	"github.com/irisariuan/snake-hiss/interception"
 	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
@@ -66,13 +67,16 @@ func RefuseSave(c, was *config.Config) error {
 // list can change by itself, and then what both rules are for is blocked
 // (Verdict.Against) instead of keeping the settings from being used.
 func RefuseClashes(c, was *config.Config) error {
+	all := func(c *config.Config, p config.Policy) string {
+		return c.HissRules(p) + "\x00\x00" + strings.Join(p.MITM, "\n")
+	}
 	had := map[string]bool{}
 	for _, p := range was.Policies {
-		had[was.HissRules(was.Effective(p))] = true
+		had[all(was, was.Effective(p))] = true
 	}
 	for _, p := range c.Policies {
 		p = c.Effective(p)
-		if !config.IsHiss(p.Domains) || len(p.Lists) == 0 || had[c.HissRules(p)] {
+		if !config.IsHiss(p.Domains) || len(p.Lists) == 0 || had[all(c, p)] {
 			continue
 		}
 		texts, err := c.HissTexts(p)
@@ -87,6 +91,12 @@ func RefuseClashes(c, was *config.Config) error {
 			return strings.Join(strings.Fields(texts[r.Part][r.Pos:min(r.End, len(texts[r.Part]))]), " ")
 		}
 		list, much := d.Set().Clashes()
+		if tab := c.TabTexts(p); len(list) == 0 && much == nil && len(tab) > 1 {
+			if d, errs := interception.CompileWith(tab, nil, ask.Names(c.Extensions)); len(errs) == 0 {
+				texts = tab
+				list, much = d.Set().Clashes()
+			}
+		}
 		if len(list) > 0 {
 			return fmt.Errorf("policy %q and its rule lists: %q and %q can be for the same connection and say different things. Take one of them out, or write a line with prioritize(...) for it in the rules of the policy: in a list it counts only among the lines of that list", p.Name, rule(list[0].One), rule(list[0].Other))
 		}

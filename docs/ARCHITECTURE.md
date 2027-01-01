@@ -138,7 +138,7 @@ The format of rules and the matching of sites are in a repository of their own,
 | `protobuf` | Reads Protobuf and gRPC without their .proto files, and as a text that can be edited |
 | `suggest` | What can come next at the cursor of an editor |
 | the root package `hiss`, and `convert` | Hiss, version 2 of the rule language, and the way from version 1 to it. A policy or rule list whose first line is `@rules 2` or `@rules 2.1` is in Hiss |
-| `interception` | Hiss in a policy's MITM tab |
+| `interception` | Hiss in a policy's MITM tab, and from version 2.1 on in `@place mitm { }` in its text and its rule lists |
 
 ## What the core sends by itself
 

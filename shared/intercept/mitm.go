@@ -387,7 +387,7 @@ func (m *Proxy) Configure(c config.MITM, policies map[int]config.Intercept) erro
 	now := &settings{MITM: c, policies: map[int]list{}}
 	named := map[int]*match.Set{} // by the policy: both its lists have the same
 	for id, p := range policies {
-		if p.Hiss != "" {
+		if len(p.Hiss) > 0 {
 			h := m.compileHiss(p)
 			now.policies[id] = list{hiss: h, rules: inspect.Compile(p.Content, nil)}
 			now.anywhere = now.anywhere || h.any(-id)

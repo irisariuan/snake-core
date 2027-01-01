@@ -186,3 +186,24 @@ func TestHissNotes(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 }
+
+// The editor of a policy tells of its MITM rules too.
+func TestHissOneText(t *testing.T) {
+	r := Check("@rules 2.1\na.example\n@place mitm {\n  a.example -> record\n  b.example\n  !c.example\n}", Options{Mode: ModeSites, Cursor: -1})
+	if r.Errors != 0 || r.MITM != 2 {
+		t.Errorf("%+v", r)
+	}
+	r = Check("@rules 2.1\na.example -> drpo\n@place mitm {\n  a.example -> recrod\n}", Options{Mode: ModeSites, Cursor: -1})
+	if r.Errors != 2 || r.Lines[1].Error == "" || r.Lines[3].Error == "" {
+		t.Errorf("%+v", r)
+	}
+}
+
+// A list from elsewhere can have MITM rules, but none that runs an extension.
+func TestReadHissTab(t *testing.T) {
+	for rule, bad := range map[string]bool{"a.example -> record": false, "a.example -> run(\"Kids\")": true} {
+		if _, err := readHiss([]string{"@rules 2.1", "@place mitm", rule}); (err != nil) != bad {
+			t.Errorf("%s: %v", rule, err)
+		}
+	}
+}

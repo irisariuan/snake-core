@@ -124,7 +124,8 @@ func (c *Config) asksNetwork() bool {
 		})
 	}
 	return slices.ContainsFunc(c.Policies, func(p Policy) bool {
-		return asks(p.Domains) || asks(p.MITM) || p.MITMAgreed != nil && asks(p.MITMAgreed.Lines)
+		return asks(p.Domains) || asks(p.MITM) || p.MITMAgreed != nil && (asks(p.MITMAgreed.Lines) ||
+			slices.ContainsFunc(p.MITMAgreed.Texts, func(t string) bool { return asks(strings.Split(t, "\n")) }))
 	}) ||
 		slices.ContainsFunc(c.RuleLists, func(l RuleList) bool { return asks(l.Domains) })
 }
@@ -152,7 +153,7 @@ func TabMistake(lines []string) error {
 	}
 	if d, errs := interception.Compile(hissText(lines), nil); len(errs) == 0 {
 		if len(d.Set().Rules) == 0 {
-			if err := elsewhere(hissText(lines), hiss.Interception); err != nil {
+			if err := elsewhere(hissText(lines)); err != nil {
 				return err
 			}
 		}
@@ -168,6 +169,16 @@ func checkHissText(text string) error {
 	if len(errs) == 0 {
 		if err := NotYet(text, d.Set(), hiss.Connections); err != nil {
 			errs = []error{err}
+		}
+	}
+	if len(errs) == 0 && placesIn(text).mitm && IsNewer(text) {
+		tab, bad := interception.Compile(text, nil)
+		if errs = bad; len(errs) == 0 {
+			if err := notDone(tab.Set()); err != nil {
+				errs = []error{err}
+			} else if err := CheckHissApps(tab.Set()); err != nil {
+				return err
+			}
 		}
 	}
 	if len(errs) > 0 {
@@ -336,6 +347,9 @@ func (c *Config) checkHiss(p Policy, had hadText) error {
 		return err
 	}
 	_, errs := ruleset.CompileHissAll(texts, nil)
+	if tab := c.TabTexts(p); len(errs) == 0 && len(tab) > 1 {
+		_, errs = interception.CompileAll(tab, nil)
+	}
 	if err = errors.Join(errs...); !inRules(err) {
 		return err
 	} else if had(hadAll, c.HissRules(p)) {

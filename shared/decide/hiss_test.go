@@ -277,6 +277,11 @@ func TestClashes(t *testing.T) {
 			t.Error(x, err)
 		}
 	}
+	// So do the MITM rules of both.
+	tab := with("@rules 2.1\na.example\n@place mitm {\n  a.example -> rewrite(\"/a\")\n}", "@rules 2.1\n@place mitm\na.example -> rewrite(\"/b\")")
+	if err := RefuseClashes(tab, was); err == nil || !strings.Contains(err.Error(), `/a`) || !strings.Contains(err.Error(), `/b`) {
+		t.Error(err)
+	}
 	for _, lookup := range []bool{false, true} {
 		v := New(now, nil).Decide(Flow{Names: []string{"a.example"}, Network: "tcp", Port: 443, Lookup: lookup})
 		if v.Against != "a.example -> redirect(y.example)" || v.Rule != "a.example -> redirect(x.example)" || v.Action != config.ActionBlock && !v.Blocked {

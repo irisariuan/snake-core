@@ -20,7 +20,7 @@ type hissList struct {
 }
 
 func (m *Proxy) compileHiss(p config.Intercept) *hissList {
-	d, errs := interception.CompileWith([]string{p.Hiss}, p.Rules, extensions.Names(p.Extensions))
+	d, errs := interception.CompileWith(p.Hiss, p.Rules, extensions.Names(p.Extensions))
 	if len(errs) > 0 { // an older Snake saved it (config.Load): it counts as a whole, so nothing is opened
 		d, _ = interception.Compile("", nil)
 		p.Auto = false

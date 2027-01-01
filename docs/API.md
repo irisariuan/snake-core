@@ -64,11 +64,11 @@ marked thing or rule under a new name gets the mark too. To remove a mark, send
 
 | Call | | What it does |
 |---|---|---|
-| `POST /v1/rules/check` | C | Colors, mistakes and suggestions for a rule editor |
+| `POST /v1/rules/check` | C | Colors, mistakes and suggestions for a rule editor. Of a policy's text in version 2.1 it also checks the MITM rules, and `mitm` is how many of them open sites |
 | `POST /v1/rules/format` | C | Rules in version 2 in the usual form |
 | `POST /v1/colours` | C | Colors for code in an editor. `type` is its content type: JavaScript, JSON, HTML, XML or CSS. Nothing is saved |
 | `POST /v1/rules/convert` | C | Rules of version 1 in version 2, with notes on what differs. `lists` says that the policy uses rule lists. Nothing is saved |
-| `POST /v1/rules/upgrade` | C | Rules of version 2 (`text`: of a policy, `tab`: of its MITM tab) as one text in version 2.1 with the same meaning, with notes on what differs. Nothing is saved. With a `tab` the text is not for a policy yet, as its rules and its MITM tab are still two texts |
+| `POST /v1/rules/upgrade` | C | Rules of version 2 (`text`: of a policy, `tab`: of its MITM tab) as one text in version 2.1 with the same meaning, with notes on what differs. Nothing is saved. The policy then has this text as its `domains` and no `mitm` |
 | `POST /v1/lists/read`, `POST /v1/lists/text` | C | Reads a rule list from text, and writes one |
 
 ## Router
@@ -221,6 +221,14 @@ went, also while no app shows them. With `mitm.only_watched` they are noted only
 while one asks for them, and setting it removes those that no rule matched. Headers
 and bodies are kept only after `PUT /v1/mitm/live` with `{"content":true}`, until
 it is switched off or nobody looked for 10 minutes.
+
+From version 2.1 of the rules on, a policy's MITM rules stand in its `domains`, in
+`@place mitm { }`, and its `mitm` is empty; its rule lists can have some too. An app that
+saves a policy which now uses the MITM rules of a list, or other ones in it, asks the
+person first, and saves it with `mitm_held` as long as they have not said yes.
+`mitm_agreed` is what goes on meanwhile: there `texts` has the policy's text and those of
+its lists from before, and an app sends them back as they are. In settings that a managing
+computer sends, all of this has to be as it was.
 
 A `redirect:` rule that a followed router changes has the policy's interception
 rules wait for the person's yes. With `mitm.accept_incoming` it is used at once, as

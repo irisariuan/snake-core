@@ -924,8 +924,15 @@ func extensionsUsed(cfg *config.Config, but map[int]bool) map[string]bool {
 			}
 		}
 		names := config.TabExtensions(p.MITM)
+		for _, t := range cfg.TabTexts(p) {
+			names = append(names, config.TabExtensions(strings.Split(t, "\n"))...)
+		}
 		if p.MITMAgreed != nil {
 			names = append(names, config.TabExtensions(p.MITMAgreed.Lines)...)
+			for _, t := range p.MITMAgreed.Texts {
+				names = append(names, config.TabExtensions(strings.Split(t, "\n"))...)
+				names = append(names, config.ExtensionsIn(strings.Split(t, "\n"))...)
+			}
 		}
 		for _, n := range names {
 			used[match.ExtensionKey(n)] = true

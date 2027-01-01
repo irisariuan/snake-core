@@ -39,7 +39,11 @@ func (a asksFor) uses(p config.Policy) bool { return a.any(p.Domains, p.MITM) }
 
 func (a asksFor) any(sites, lines []string) bool {
 	if config.IsHiss(sites) {
-		if slices.ContainsFunc(config.ExtensionsIn(sites), func(n string) bool { return match.ExtensionKey(n) == a.name }) {
+		names := config.ExtensionsIn(sites)
+		if config.IsNewer(strings.Join(sites, "\n")) { // the MITM rules stand there too
+			names = append(names, config.TabExtensions(sites)...)
+		}
+		if slices.ContainsFunc(names, func(n string) bool { return match.ExtensionKey(n) == a.name }) {
 			return true
 		}
 		sites = nil

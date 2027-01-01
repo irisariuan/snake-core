@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/irisariuan/snake-hiss/interception"
 	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
@@ -21,6 +22,10 @@ type MITMAgreed struct {
 	// elsewhere is not opened: Snake would show the new site under the old
 	// one's name.
 	Redirects []string `json:"redirects,omitempty"`
+	// Texts are all texts that the policy went by then (Config.HissTexts), if it had MITM
+	// rules in version 2.1, and Mark is its Config.TabMark.
+	Texts []string `json:"texts,omitempty"`
+	Mark  string   `json:"mark,omitempty"`
 }
 
 // agreed checks what a policy goes on with; nil: nothing. What cannot be read
@@ -28,7 +33,7 @@ type MITMAgreed struct {
 // it.
 func (p *Policy) agreed() *MITMAgreed {
 	a := p.MITMAgreed
-	if a == nil || !p.MITMHeld || len(a.Lines)+len(a.Content) == 0 && !a.Auto {
+	if a == nil || !p.MITMHeld || len(a.Lines)+len(a.Content)+len(a.Texts) == 0 && !a.Auto {
 		return nil
 	}
 	lines, err := tabLines(a.Lines)
@@ -39,7 +44,16 @@ func (p *Policy) agreed() *MITMAgreed {
 	if err != nil {
 		return nil
 	}
-	return &MITMAgreed{lines, rules, a.Auto, slices.Clone(a.Redirects)}
+	now := &MITMAgreed{lines, rules, a.Auto, slices.Clone(a.Redirects), slices.Clone(a.Texts), a.Mark}
+	if len(a.Texts) > 0 {
+		if _, err := a.set(); err != nil {
+			return nil
+		}
+		if _, errs := interception.CompileAll(a.texts(), nil); len(errs) > 0 {
+			return nil
+		}
+	}
+	return now
 }
 
 // SameAgreed reports whether two say the same.
@@ -57,7 +71,7 @@ func (c *Config) LinesInUse(p Policy) []string {
 	}
 	if p.inHiss() {
 		if x, ok := c.interceptHiss(p); ok {
-			return strings.Split(x.Hiss, "\n")
+			return strings.Split(strings.Join(x.Hiss, "\n"), "\n")
 		}
 		return nil
 	}

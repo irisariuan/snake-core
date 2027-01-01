@@ -202,7 +202,7 @@ func readHiss(lines []string) (Imported, error) {
 		return none, err
 	}
 	d, _ := ruleset.CompileHiss(strings.Join(lines, "\n"), nil)
-	if len(d.Extensions()) > 0 {
+	if len(d.Extensions()) > 0 || config.IsNewer(strings.Join(lines, "\n")) && len(config.TabExtensions(lines)) > 0 {
 		return none, errors.New(rulefile.ErrExtension)
 	}
 	if slices.ContainsFunc(d.Set().Rules, func(r *hiss.Rule) bool { return r.Does("redirect") != nil }) {

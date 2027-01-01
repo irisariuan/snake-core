@@ -241,10 +241,7 @@ func (c *Config) checkDevices() error {
 		}
 	}
 	for _, p := range c.Policies {
-		if !IsHiss(p.MITM) {
-			continue
-		}
-		d, _ := interception.Compile(strings.Join(p.MITM, "\n"), nil)
+		d, _ := interception.CompileAll(c.TabTexts(p), nil)
 		for _, all := range HissApps(d.Set()) {
 			if err := check("HTTPS interception", all, nil); err != nil {
 				return err

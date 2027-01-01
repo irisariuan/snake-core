@@ -20,7 +20,8 @@ import (
 
 // A policy's MITM tab (Policy.MITM) is in Hiss like its other rules: if it begins
 // with "@rules 2". It counts as one whole: no line of it is taken alone, neither
-// for what waits for a yes nor for what is kept on one device.
+// for what waits for a yes nor for what is kept on one device. From version 2.1 on it is
+// a part of the policy's text: see onetext.go.
 
 // NoApps: on this system it is never known which app connects (RULES.md, "Where
 // each rule works").
@@ -64,6 +65,13 @@ func (c *Config) checkMITMVersion(p Policy) error {
 	}
 	return nil
 }
+
+// twoTexts: the policy is the person's own, in version 2.1, and has a MITM tab.
+func (p *Policy) twoTexts() bool {
+	return p.From == nil && len(p.MITM) > 0 && (IsNewer(hissText(p.MITM)) || IsNewer(hissText(p.Domains)))
+}
+
+var errTwoTexts = errors.New("in version 2.1 a policy has one text: its MITM rules stand among its other rules, in @place mitm { }, and not in a tab of their own")
 
 var errOnlyWhole = errors.New("rules in version 2 count together, so single ones cannot be kept on this device only: keep the whole policy here, or none of its rules")
 
@@ -129,28 +137,32 @@ var tabRuns = regexp.MustCompile(`(?i)extension|run`)
 // a rule leads some site elsewhere that nobody agreed to: which sites those are is
 // not taken apart.
 func (c *Config) interceptHiss(p Policy) (x Intercept, ok bool) {
-	lines, auto := p.MITM, p.MITMAuto
+	texts, auto := c.TabTexts(p), p.MITMAuto
 	x.Content = p.Content
+	var agreed *MITMAgreed
 	if p.MITMHeld {
 		a := p.MITMAgreed
-		if a == nil {
+		if a == nil || len(a.Lines) > 0 && !IsHiss(a.Lines) { // from when the policy was in version 1
 			return x, false
 		}
-		agreed := a.redirects()
-		if slices.ContainsFunc(c.Redirects(p), func(r string) bool { return !agreed[r] }) {
+		had := a.redirects()
+		if slices.ContainsFunc(c.Redirects(p), func(r string) bool { return !had[r] }) {
 			return x, false
 		}
-		lines, auto, x.Content = a.Lines, a.Auto, a.Content
+		agreed, texts, auto, x.Content = a, a.texts(), a.Auto, a.Content
 	}
-	if len(lines) == 0 {
-		lines = []string{hissHead}
-	} else if !IsHiss(lines) { // agreed to when the policy was in version 1
-		return x, false
+	if len(texts) == 0 {
+		texts = []string{hissHead}
 	}
-	x.Hiss, x.Auto, x.Extensions = strings.Join(lines, "\n"), auto, c.Extensions
-	if strings.Contains(x.Hiss, "*") {
+	x.Hiss, x.Auto, x.Extensions = texts, auto, c.Extensions
+	if slices.ContainsFunc(texts, func(t string) bool { return strings.Contains(t, "*") }) {
 		var err error
-		if x.Rules, _, err = c.hissSet(p); err != nil {
+		if agreed != nil && len(agreed.Texts) > 0 { // the sites that "*" had then
+			x.Rules, err = agreed.set()
+		} else {
+			x.Rules, _, err = c.hissSet(p)
+		}
+		if err != nil {
 			return x, false
 		}
 	}
@@ -213,7 +225,10 @@ func (c *Config) hissNeeds(p Policy) ([]NeedSite, error) {
 	if err != nil {
 		return nil, err
 	}
-	tab, _ := interception.Compile(strings.Join(p.MITM, "\n"), set)
+	tab, errs := interception.CompileAll(c.TabTexts(p), set)
+	if len(errs) > 0 {
+		return nil, errs[0]
+	}
 	out, seen := []NeedSite{}, map[NeedSite]bool{}
 	for _, r := range set.Rules {
 		to := r.Does("redirect")

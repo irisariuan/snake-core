@@ -21,12 +21,13 @@ func TestNotYet(t *testing.T) {
 		{false, "a.example -> redirect(x.example else y.example)", ""},
 		{false, "on join(\"Home\") -> turn_off(\"X\")", ""},
 		{false, "on join(\"Home\") -> set($v, 1)\nvar v = 0", ""},
-		{false, "a.example\n@place mitm {\n  a.example -> drop\n}", "MITM tab"},
-		{false, "a.example\n@place mitm {\n  a.example -> dropp\n}", "MITM tab"},
+		{false, "a.example\n@place mitm {\n  a.example -> drop\n}", ""},
+		{false, "a.example\n@place mitm {\n  a.example -> dropp\n}", "dropp"},
 		{false, "a.example -> redirect(x.example)\non time(22:00) -> turn_on(\"X\")", ""},
 		{true, "a.example -> record", "@place mitm"},
 		{true, "a.example", "@place mitm"},
 		{true, "@place mitm\nexample.com -> run(\"Kids\", in: request) then set($v, 1)\nvar v = 0", "run"},
+		{false, "@place mitm {\n  example.com -> run(\"Kids\", in: request) then set($v, 1)\n}\nvar v = 0", "run"},
 		{true, "@place mitm\nexample.com -> run(\"Kids\", in: request), record", ""},
 		{true, "@place mitm\nexample.com -> drop", ""},
 	} {
@@ -36,6 +37,10 @@ func TestNotYet(t *testing.T) {
 		c.Policies = []Policy{{ID: 1, Name: "p", Action: ActionDirect, Domains: lines}}
 		if x.tab {
 			c.Policies[0].Domains, c.Policies[0].MITM = []string{"@rules 2.1"}, lines
+			if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "one text") {
+				t.Errorf("%s: a tab: %v", x.text, err)
+			}
+			c.Policies[0].From = &Origin{}
 			if _, errs := interception.Compile(text, nil); len(errs) > 0 {
 				t.Errorf("%s: %v", x.text, errs)
 			}

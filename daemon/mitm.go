@@ -418,7 +418,7 @@ func setsMITM(was, now *config.Config) bool {
 	// A policy that is gone takes its list along.
 	return slices.ContainsFunc(now.Policies, func(p config.Policy) bool {
 		w := policyBefore(was, p)
-		return !slices.Equal(w.MITM, p.MITM) || !slices.Equal(w.MITMLists, p.MITMLists) || !config.SameContent(w.Content, p.Content) || w.MITMHeld != p.MITMHeld || !config.SameAgreed(w.MITMAgreed, p.MITMAgreed) || w.MITMAuto != p.MITMAuto
+		return !slices.Equal(w.MITM, p.MITM) || !slices.Equal(w.MITMLists, p.MITMLists) || !config.SameContent(w.Content, p.Content) || w.MITMHeld != p.MITMHeld || !config.SameAgreed(w.MITMAgreed, p.MITMAgreed) || w.MITMAuto != p.MITMAuto || was.TabMark(w) != now.TabMark(p)
 	})
 }
 
@@ -443,7 +443,7 @@ func policyBefore(was *config.Config, p config.Policy) config.Policy {
 // OnlyWatched or AcceptIncoming back sends 0 or false. The rules used while new ones wait
 // (MITMAgreed) stay as well when they are not sent.
 func keepMITM(body []byte, was, now *config.Config, far bool) {
-	lists := slices.ContainsFunc(was.Policies, func(p config.Policy) bool { return p.HasMITM() })
+	lists := slices.ContainsFunc(was.Policies, func(p config.Policy) bool { return was.HasTab(p) })
 	if len(was.MITMLists) == 0 && !lists && was.MITM.KeepBodies == 0 && !was.MITM.OnlyWatched && !was.MITM.AcceptIncoming && !(far && (was.MITM.ECHAsSent || was.MITM.OpenECH)) {
 		return
 	}
