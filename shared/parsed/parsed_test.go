@@ -62,7 +62,7 @@ func TestMarkupAndCode(t *testing.T) {
 			`‹tag <p ›‹key class›=‹string "a" ›‹key hidden›‹tag >›1 < 2‹tag </p>›‹comment <!-- c -->›‹tag <SCRIPT>›‹word if ›(a) ‹string "b"›‹tag </script>›`},
 		{"application/rss+xml", `<?xml version="1.0"?><a><![CDATA[<b>]]></a>`,
 			`‹tag <?xml ›‹key version›=‹string "1.0"›‹tag ?><a>›‹string <![CDATA[<b>]]>›‹tag </a>›`},
-		{"text/javascript", "let a = 'x' // y\nfoo(1)", "‹word let ›a = ‹string 'x' ›‹comment // y\n›foo(‹number 1›)"},
+		{"text/javascript", "let a = 'x' // y\nfoo(1)", "‹word let ›a = ‹string 'x' ›‹comment // y\n›‹call foo›(‹number 1›)"},
 		{"text/css", "#a{color:#fff;margin:-1px} /* c */ @media", "‹tag #a›{‹key color›:‹number #fff›;‹key margin›:-‹number 1px›} ‹comment /* c */ ›‹word @media›"},
 	} {
 		b := of(c.mt, c.in)

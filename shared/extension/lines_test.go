@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 )
 
 func text(lines []Shown) string {
@@ -228,5 +229,51 @@ func TestCompared(t *testing.T) {
 		if marks != len(a)+len(b)-2*best[len(a)][len(b)] {
 			t.Fatalf("%v %v: %d", a, b, marks)
 		}
+	}
+}
+
+func TestColouredLines(t *testing.T) {
+	kinds := func(lines []Shown) string {
+		var b strings.Builder
+		for _, l := range lines {
+			u := utf16.Encode([]rune(l.Text))
+			b.WriteString(l.Kind)
+			for _, p := range l.Parts {
+				b.WriteString("‹" + p.Kind + " " + string(utf16.Decode(u[p.Start:p.Start+p.Len])) + "›")
+			}
+			b.WriteString("\n")
+		}
+		return b.String()
+	}
+	was := "let a\n/* x\n\ny */\nif"
+	for _, c := range []struct {
+		code   string
+		before *string
+		want   string
+	}{
+		{"/* a\r\n\r\n😀\u202e */ let b\n\n'c'", nil, "‹comment /* a›\n\n‹comment 😀\\u{202E} */›‹word let›\n\n‹string 'c'›\n"},
+		// What only looks like a comment has the colours of code.
+		{"// a\u2028if (b) 1\rlet", nil, "‹comment // a›\n‹word if›‹number 1›\n‹word let›\n"},
+		// An old line has the colours it had.
+		{"let a\nx\n\ny\nif", &was, "‹word let›\n-‹comment /* x›\n+\n\n-‹comment y */›\n+\n‹word if›\n"},
+		{"let a\r\n/* x\n\ny */\nif", &was, "-‹word let›\n+‹word let›\n‹comment /* x›\n\n‹comment y */›\n‹word if›\n"},
+	} {
+		if got := kinds(CodeLines(c.code, c.before)); got != c.want {
+			t.Errorf("%q:\n%s\nwant\n%s", c.code, got, c.want)
+		}
+	}
+	body, to := `{"a":1}`, `{"a":"b"}`
+	m := Message{Method: "GET", URL: "https://a/", Headers: map[string][]string{"x-a": {"b: c"}}, Body: &body}
+	n := m
+	n.Body = &to
+	if got := kinds(MessageLines(m, &n)); got != "\n‹key x-a›\n\n\n-‹key \"a\"›‹number 1›\n+‹key \"a\"›‹string \"b\"›\n\n" {
+		t.Error(got)
+	}
+	if got := kinds(ConnectionLines(Connection{Port: 443})); !strings.Contains(got, "‹key \"port\"›‹number 443›") {
+		t.Error(got)
+	}
+	long := "let a; " + strings.Repeat("'b';", 30000)
+	if l := CodeLines(long, nil)[0]; l.Text != long || len(l.Parts) != partsMost {
+		t.Error(len(l.Parts))
 	}
 }

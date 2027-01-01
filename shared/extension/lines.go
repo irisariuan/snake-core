@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/irisariuan/snake-core/shared/paint"
 )
 
 // Shown is a line of a text as a person looks at it: what changed, and nothing
@@ -22,7 +24,13 @@ type Shown struct {
 	// Odd: a character in it cannot be seen, or turns others around. Text has
 	// \u{…} in its place.
 	Odd bool `json:"odd,omitempty"`
+	// Parts are the colours of Text.
+	Parts []paint.Part `json:"parts,omitempty"`
+
+	runs []kinded // the line as it is, in pieces
 }
+
+type kinded struct{ kind, text string }
 
 const (
 	// linesMost is about the most lines and lineMost the longest one of a
@@ -32,30 +40,37 @@ const (
 	// changesMost is the most changed lines for which what stayed between them
 	// is looked for: the memory grows with its square (4 MB).
 	changesMost = 1000
+	// partsMost is about how many pieces of a text are coloured.
+	partsMost = 20000
 )
 
 // CodeLines shows the code of an extension; before, if not nil, is the code it
 // takes the place of.
 func CodeLines(code string, before *string) []Shown {
+	script := func(text string, add func(kind, s string)) { paint.Each(paint.JavaScript, text, add) }
 	if before == nil {
-		return shown(compared(nil, split(code, false)))
+		now := split(code, false)
+		return shown(painted(compared(nil, now), nil, now, script, script))
 	}
 	// Only the ends of lines changed: else nothing would be seen of it.
 	exact := *before != code && unixEnds(*before) == unixEnds(code)
-	return shown(compared(split(*before, exact), split(code, exact)))
+	was, now := split(*before, exact), split(code, exact)
+	return shown(painted(compared(was, now), was, now, script, script))
 }
 
 // MessageLines shows what became of a message; after nil: nothing did.
 func MessageLines(before Message, after *Message) []Shown {
 	if after == nil {
-		return shown(cut(some(compared(nil, split(messageText(before, niceBody(before.Body)), false)))))
+		now := split(messageText(before, niceBody(before.Body)), false)
+		return shown(cut(some(painted(compared(nil, now), nil, now, nil, before.paint))))
 	}
 	was, now := niceBody(before.Body), niceBody(after.Body)
 	exact := was == now && before.Body != nil && after.Body != nil && *before.Body != *after.Body
 	if exact { // only what is left out for the eye
 		was, now = *before.Body, *after.Body
 	}
-	return shown(cut(some(compared(split(messageText(before, was), exact), split(messageText(*after, now), exact)))))
+	old, lines := split(messageText(before, was), exact), split(messageText(*after, now), exact)
+	return shown(cut(some(painted(compared(old, lines), old, lines, before.paint, after.paint))))
 }
 
 // ConnectionLines shows what function connection is told.
@@ -64,7 +79,92 @@ func ConnectionLines(c Connection) []Shown {
 	if err != nil {
 		return nil
 	}
-	return shown(cut(some(compared(nil, split(string(b), false)))))
+	now := split(string(b), false)
+	return shown(cut(some(painted(compared(nil, now), nil, now, nil, func(text string, add func(kind, s string)) { paint.Each(paint.JSON, text, add) }))))
+}
+
+// paint colours the text of messageText.
+func (m Message) paint(text string, add func(kind, s string)) {
+	top, body, _ := strings.Cut(text, "\n\n")
+	first := true
+	for l := range strings.Lines(top) {
+		if name, _, ok := strings.Cut(l, ":"); ok && !first {
+			add(paint.Key, name)
+			l = l[len(name):]
+		}
+		add("", l)
+		first = false
+	}
+	if len(top) == len(text) {
+		return
+	}
+	add("", "\n\n")
+	mt := ""
+	for name, v := range m.Headers {
+		if strings.EqualFold(name, "content-type") && len(v) > 0 {
+			mt, _, _ = strings.Cut(v[0], ";")
+		}
+	}
+	paint.Each(paint.Format(strings.ToLower(strings.TrimSpace(mt)), body), body, add)
+}
+
+// painted gives the lines of compared(was, now) their colours.
+func painted(lines []Shown, was, now []line, old, new func(text string, add func(kind, s string))) []Shown {
+	a, b := coloured(was, old), coloured(now, new)
+	for i := range lines {
+		from := &b
+		if lines[i].Kind == "-" {
+			from = &a
+		} else if len(a) > 0 && lines[i].Kind == "" {
+			a = a[1:]
+		}
+		if len(*from) > 0 {
+			lines[i].runs, *from = (*from)[0], (*from)[1:]
+		}
+	}
+	return lines
+}
+
+// coloured cuts the colours of a text at the ends of its lines.
+func coloured(lines []line, colours func(text string, add func(kind, s string))) [][]kinded {
+	if len(lines) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	for i, l := range lines {
+		if i > 0 && !l.on {
+			b.WriteByte('\n')
+		}
+		b.WriteString(l.text)
+	}
+	out := make([][]kinded, len(lines))
+	n, left, count := 0, len(lines[0].text), 0
+	colours(b.String(), func(kind, s string) {
+		for s != "" {
+			for left == 0 && n+1 < len(lines) {
+				n++
+				left = len(lines[n].text)
+				if !lines[n].on {
+					s = s[1:] // the \n
+				}
+				if s == "" {
+					return
+				}
+			}
+			take := min(left, len(s))
+			if take == 0 {
+				return
+			}
+			if kind != "" {
+				count++
+			}
+			if count <= partsMost {
+				out[n] = append(out[n], kinded{kind, s[:take]})
+			}
+			s, left = s[take:], left-take
+		}
+	})
+	return out
 }
 
 func unixEnds(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
@@ -420,7 +520,7 @@ func cut(lines []Shown) []Shown {
 		for _, t := range texts[other[l.Kind]] {
 			at = max(at, same(l.Text, t))
 		}
-		lines[i].Text = around(l.Text, at)
+		lines[i].Text, lines[i].runs = around(l.Text, at), nil
 	}
 	return lines
 }
@@ -459,6 +559,16 @@ func around(s string, at int) string {
 func shown(lines []Shown) []Shown {
 	for i := range lines {
 		lines[i].Text, lines[i].Odd = visible(lines[i].Text)
+		at := 0
+		for _, r := range lines[i].runs {
+			s, _ := visible(r.text)
+			n := paint.Units(s)
+			if r.kind != "" {
+				lines[i].Parts = append(lines[i].Parts, paint.Part{Start: at, Len: n, Kind: r.kind})
+			}
+			at += n
+		}
+		lines[i].runs = nil
 	}
 	return lines
 }

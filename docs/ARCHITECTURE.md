@@ -101,6 +101,7 @@ One fix here serves the apps and the router. Two things follow:
 | `intercept`, `mitm` | Opens connections (off until the user switches it on): certificates, hidden names (ECH), HTTP |
 | `inspect`, `intercept/inspect` | What is inside: the rules carried out, and the live viewer |
 | `websock` | WebSocket messages |
+| `paint` | The colors of JavaScript, JSON, HTML, XML and CSS |
 | `parsed` | Contents ready to be drawn: colored text, forms, pictures, Protobuf |
 | `export`, `tryrule` | Requests as curl or HAR; rules made from a request, and tried on it |
 | **Extensions** | |
