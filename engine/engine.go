@@ -430,12 +430,7 @@ func (e *Engine) who(network string, src, dst netip.AddrPort) (config.App, bool)
 // Connections already open keep their route, but for those that a redirect:
 // rule leads elsewhere now (ledopen.go).
 func (e *Engine) Set(dec *decide.Engine, tunnels map[string]Tunnel) {
-	e.set(func() {
-		e.dec, e.tunnels = dec, tunnels
-		if len(e.turned) > 0 && !slices.ContainsFunc(e.turned, func(id int) bool { return !dec.On(id, e.placed) }) {
-			e.turned = nil
-		}
-	})
+	e.set(func() { e.dec, e.tunnels = dec, tunnels })
 	go e.endLed()
 }
 
@@ -630,7 +625,7 @@ func (e *Engine) SetLast(at string) {
 // by the new place.
 //
 // It gives back which policies they turn on or off and in which profile, for the caller
-// to do. Until those to turn on are on (Set, Turned), it counts as not known where the
+// to do. Until those to turn on are on (Turned), it counts as not known where the
 // device is, so that nothing goes out past them.
 func (e *Engine) HomeKnown(at string, routes map[string]RouterRoute) (turns []decide.Turn, profile int) {
 	e.mu.Lock()
@@ -649,7 +644,7 @@ func (e *Engine) HomeKnown(at string, routes map[string]RouterRoute) (turns []de
 		})
 	}
 	for _, t := range turns {
-		if t.On && !e.dec.On(t.ID, at) {
+		if t.On && !slices.Contains(e.turned, t.ID) { // also one that is on: it may be about to go off
 			e.turned = append(e.turned, t.ID)
 		}
 	}
@@ -668,7 +663,8 @@ func (e *Engine) Placed() (at string, known bool) {
 	return e.placed, !e.unplaced()
 }
 
-// Turned says that what HomeKnown gave back is done.
+// Turned says that what HomeKnown gave back is done, and that the ways for it are there
+// (SetHome).
 func (e *Engine) Turned() {
 	e.mu.Lock()
 	if len(e.turned) > 0 {

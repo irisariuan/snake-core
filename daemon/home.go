@@ -237,6 +237,31 @@ func (d *Daemon) turnByNetwork() {
 	}
 }
 
+// turnedLocked tells the engine once cfg, which has just come into use, has all that
+// turnLocked has gathered: its tunnels may take long to open. d.mu is held.
+func (d *Daemon) turnedLocked(cfg *config.Config) {
+	for profile, turns := range d.turns {
+		prof, ok := cfg.Profile(profile)
+		if profile != 0 && !ok {
+			continue // it is gone, and with it what was on in it
+		}
+		for _, t := range turns {
+			i := slices.IndexFunc(cfg.Policies, func(p config.Policy) bool { return p.ID == t.ID })
+			if i < 0 {
+				continue
+			}
+			on := cfg.Policies[i].Enabled
+			if prof != nil {
+				on = prof.Has(t.ID)
+			}
+			if on != t.On {
+				return
+			}
+		}
+	}
+	d.eng.Turned()
+}
+
 // lastPlace is the file with the key of the saved router on whose network the device is,
 // or nothing: rules with on join(...) and on leave(...) start at the next start of Snake
 // if it was moved meanwhile.

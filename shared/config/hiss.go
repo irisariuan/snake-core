@@ -278,10 +278,13 @@ func (c *Config) BadSwitch(p Policy, s ruleset.Switch, profs ...*Profile) error 
 	return nil
 }
 
-// AwayProfiles are the profiles that can run away from all saved routers, nil for none.
+// AwayProfiles are the profiles that can run away from all saved routers, nil for none. One
+// that is linked to a router runs there only while it is picked.
 func (c *Config) AwayProfiles() (out []*Profile) {
 	for i := range c.Profiles {
-		out = append(out, &c.Profiles[i])
+		if p := &c.Profiles[i]; len(p.Routers) == 0 || p.ID == c.DefaultProfile || p.ID == c.ProfilePick {
+			out = append(out, p)
+		}
 	}
 	if _, ok := c.Profile(c.DefaultProfile); !ok {
 		out = append(out, nil)

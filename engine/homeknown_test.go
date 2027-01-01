@@ -108,6 +108,7 @@ func TestHomeTurns(t *testing.T) {
 		t.Error("another look", turns)
 	}
 	set(true)
+	e.Turned()
 	if _, known := e.Placed(); !known || out() {
 		t.Error("it is on")
 	}
@@ -116,12 +117,23 @@ func TestHomeTurns(t *testing.T) {
 		t.Error("it is off")
 	}
 
+	// It leaves again before a policy is off, and then that is saved first.
+	e.HomeKnown("k", nil)
+	e.HomeKnown("", nil)
+	set(false)
+	if out() {
+		t.Error("it goes out between the two")
+	}
+	set(true)
+	e.Turned()
+
 	// The network changes again before the policy is on: that it is then says nothing of the
 	// new network.
 	e.HomeKnown("k", nil)
 	e.HomeKnown("", nil)
 	e.LookingHome()
 	set(true)
+	e.Turned()
 	if _, known := e.Placed(); known {
 		t.Error("a saved switch ends the search for the network")
 	}

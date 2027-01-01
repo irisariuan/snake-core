@@ -195,13 +195,6 @@ func (e *Engine) Joined(s *Sessions, from, to string) (out []Turn, profile int) 
 	return out, profile
 }
 
-// On reports whether the policy is on at a place.
-func (e *Engine) On(policy int, at string) bool {
-	prof, _ := e.cfg.ProfileAt(at)
-	i := slices.IndexFunc(e.cfg.Policies, func(p config.Policy) bool { return p.ID == policy })
-	return i >= 0 && e.cfg.On(e.cfg.Policies[i], prof)
-}
-
 // Lifts: a policy that is off, and counts as on while it is not known where the device
 // is, goes through this tunnel, which then does not run.
 func (e *Engine) Lifts(tunnel string) bool { return e.lifts[tunnel] }

@@ -592,6 +592,7 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	// connection handed to the router after each save.) The look that
 	// follows asks the router again.
 	d.applyHomeLocked(cfg)
+	d.turnedLocked(cfg)
 	d.kickHome()
 	d.sendHealthLocked() // by the new policies
 	d.mu.Unlock()

@@ -311,8 +311,14 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 				for _, id := range w.Tunnels {
 					e.lifts[id] = true
 				}
-				if pl := c.PlaceOf(w, ""); pl.Action == config.ActionVia && e.routerTunnel[pl.Via] != "" {
-					e.lifts[e.routerTunnel[pl.Via]] = true
+				places := []config.Place{c.PlaceOf(w, "")}
+				for _, r := range c.Routers {
+					places = append(places, c.PlaceOf(w, r.Key))
+				}
+				for _, pl := range places {
+					if pl.Action == config.ActionVia && e.routerTunnel[pl.Via] != "" {
+						e.lifts[e.routerTunnel[pl.Via]] = true
+					}
 				}
 			}
 		}

@@ -372,6 +372,10 @@ func TestSwitchesExits(t *testing.T) {
 	if err := RefuseSave(c, config.Default()); err != nil {
 		t.Error(err)
 	}
+	c.Profiles = append(c.Profiles, config.Profile{ID: 2, Name: "home", Policies: []int{1}, Routers: []string{"k"}, Exits: map[int]string{2: "d"}})
+	if err := RefuseSave(c, config.Default()); err != nil {
+		t.Error("a profile for the router's own network:", err)
+	}
 	c.Profiles[0].Exits[2] = "d"
 	if got, _ := New(c, nil).Joined(NewSessions(), "k", ""); len(got) != 0 || RefuseSave(c, config.Default()) == nil {
 		t.Error("it is turned on where it goes out directly", got)
