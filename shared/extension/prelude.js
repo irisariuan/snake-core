@@ -10,6 +10,7 @@
   const evaluate = eval;
   const define = Object.defineProperty;
   const keys = Object.keys;
+  const apply = Reflect.apply, finite = Number.isFinite;
   const bound = Function.prototype.call;
   const cut = bound.bind(String.prototype.substring);
   const lower = bound.bind(String.prototype.toLowerCase);
@@ -86,7 +87,7 @@
       return parse(call("names", key));
     },
   });
-  function doors(own, names, sends, net) {
+  function doors(own, names, sends, net, starts) {
     if (own) give("storage", storage(""));
     if (names.length > 0) {
       const all = { __proto__: null };
@@ -95,6 +96,15 @@
         const s = all[lower(text(name))];
         if (s === undefined) throw new TypeError("the code does not ask for this at its top: // @shared " + text(name));
         return s;
+      });
+    }
+    if (starts.length > 0) {
+      give("start", function snake_start(name, value) {
+        name = text(name);
+        let is = false;
+        for (let i = 0; i < starts.length; i++) is = is || starts[i] === name;
+        if (!is) throw new TypeError("the code does not ask for this at its top: // @trigger " + name);
+        return call("start", name, value === undefined || value === null ? "" : text(value));
       });
     }
     if (net) {
@@ -186,6 +196,22 @@
       return wrong("connection must return true, false, \"block\" or a word");
     },
 
+    // A function that the code declares for rules.
+    declared(head) {
+      const q = parse(head);
+      const f = functions[q.name];
+      if (f === undefined) return wrong("the code has no function " + q.name);
+      // Not with ...: the code can change how lists are gone through.
+      const given = [q.of];
+      for (let i = 0; i < q.args.length; i++) given[i + 1] = q.args[i];
+      const v = apply(f, undefined, given);
+      if (typeof v === "object" && v !== null && typeof v.then === "function") return wrong("async functions cannot be used");
+      if (typeof v !== q.result || (q.result === "number" && !finite(v))) {
+        return wrong(q.name + " must return a " + (q.result === "string" ? "text" : q.result) + ", as it declares");
+      }
+      return stringify({ value: v });
+    },
+
     message(head, given, name) {
       const m = parse(head);
       m.headers = single(m.headers);
@@ -271,7 +297,7 @@
 
     doors(names) {
       const d = parse(names);
-      doors(d.own, d.shared, d.sends, d.net);
+      doors(d.own, d.shared, d.sends, d.net, d.starts);
       return "{}";
     },
 

@@ -46,6 +46,8 @@ func (w Wish) Text(cloud bool) string {
 		return "Send anything it knows to " + sitesText(w.Sites)
 	case WishExcept:
 		return "Never to " + sitesText(w.Sites[1:])
+	case WishTrigger:
+		return fmt.Sprintf("Start the rules that wait for its trigger “%s”", w.Name)
 	case WishTo:
 		return fmt.Sprintf("Send messages to the extension “%s”", w.Name)
 	case WishFrom:

@@ -54,8 +54,8 @@ func (h *Host) Missed(name string) {
 // onlyHere says whether nobody but the extension reads an area.
 func onlyHere(area string) bool { return strings.HasPrefix(area, "own/") }
 
-// wouldDecide is what a verdict would have done to c, "" for nothing.
-func wouldDecide(c Connection, v Verdict) string {
+// site says what a connection is, in the log.
+func (c Connection) site() string {
 	site := c.Address
 	if len(c.Names) > 0 {
 		site = c.Names[0]
@@ -68,6 +68,12 @@ func wouldDecide(c Connection, v Verdict) string {
 	if c.App != "" {
 		site += " by " + c.App
 	}
+	return site
+}
+
+// wouldDecide is what a verdict would have done to c, "" for nothing.
+func wouldDecide(c Connection, v Verdict) string {
+	site := c.site()
 	switch {
 	case v.Block:
 		return "block " + site

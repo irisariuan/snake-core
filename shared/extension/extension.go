@@ -43,6 +43,9 @@ const (
 	OnTimer = "timer"
 	// OnWebSocket gets a message of a WebSocket.
 	OnWebSocket = "websocket"
+	// OnCall stands for a function that the code declares for rules (names.go).
+	// It is not one that the code can have under this name.
+	OnCall = "@function"
 )
 
 // functions are all of them.
@@ -82,7 +85,7 @@ var (
 // time is how long one call of a function may take.
 func (l Limits) time(function string) time.Duration {
 	switch function {
-	case OnConnection:
+	case OnConnection, OnCall:
 		return l.Connection
 	case OnRequest, OnAnswer, OnMessage, OnArrived, OnDownloaded, OnTimer, OnWebSocket:
 		return l.Message
@@ -191,6 +194,8 @@ type Verdict struct {
 	Yes   bool   `json:"yes,omitempty"`
 	Block bool   `json:"block,omitempty"`
 	Word  string `json:"word,omitempty"` // any other word
+	// Starts are the triggers it started for the device.
+	Starts []Start `json:"-"`
 }
 
 // Message is a request or an answer of a site, as the script gets it and as
@@ -225,6 +230,8 @@ type Change struct {
 	Message Message
 	// Data is what the body of Message stands for, if there is one.
 	Data string
+	// Starts are the triggers it started for the device.
+	Starts []Start
 }
 
 // SocketMessage is a message of a WebSocket, as the script gets it.
@@ -246,6 +253,8 @@ type SocketChange struct {
 	Text     *string
 	Data     string
 	Protobuf bool
+	// Starts are the triggers it started for the device.
+	Starts []Start
 }
 
 // Info is what a look at the code of an extension tells.

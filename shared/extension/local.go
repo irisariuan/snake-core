@@ -101,7 +101,7 @@ var deaths atomic.Uint64
 
 // kindOf is the place of a function in loaded.run.
 func kindOf(function string) int {
-	if function == OnConnection {
+	if function == OnConnection || function == OnCall {
 		return 1
 	}
 	return 0

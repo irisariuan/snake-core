@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 
+	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/match"
 )
 
@@ -12,7 +13,9 @@ type Party struct {
 	Name      string
 	Functions []string
 	Open      []Wish // that are open, or would be
-	Watch     bool   // it only watches: nothing of it gets to others
+	// Declares are the names it adds to the rules.
+	Declares []*hiss.Declared
+	Watch    bool // it only watches: nothing of it gets to others
 }
 
 // Learn says what each of several extensions could come to know, by
@@ -26,6 +29,7 @@ func Learn(all []Party, stored map[string]Marks) map[string]Marks {
 	type way struct{ from, to string }
 	sends, takes := map[way]bool{}, map[way]bool{}
 	in := map[string][]string{}
+	reads := map[string]bool{} // what is in pages, and changes none
 	areas[pages] = Marks{}
 	areas[pages].add(stored[pages])
 	// Whoever changes pages can put into them what it knows, and whoever reads
@@ -37,6 +41,13 @@ func Learn(all []Party, stored map[string]Marks) map[string]Marks {
 		know[me], silent[me] = Marks{}, p.Watch
 		if slices.Contains(p.Functions, OnConnection) {
 			know[me][Mark{KnowsSites, me}] = true
+		}
+		sites, contents := asksOf(p.Declares)
+		if sites {
+			know[me][Mark{KnowsSites, me}] = true
+		}
+		if contents {
+			know[me][Mark{KnowsContents, me}], reads[me] = true, true
 		}
 		if changes(p.Functions) {
 			apart[me] = !joined(p.Open)
@@ -72,6 +83,9 @@ func Learn(all []Party, stored map[string]Marks) map[string]Marks {
 				}
 				grew = know[me].add(areas[a]) || grew
 			}
+		}
+		for me := range reads {
+			grew = know[me].add(areas[pages]) || grew
 		}
 		for w, does := range sends {
 			if does && takes[w] && know[w.to] != nil && know[w.from] != nil {
@@ -134,7 +148,7 @@ func (h *Host) foresee(have map[string]*known) {
 	var all []Party
 	for _, k := range have {
 		if k.id != 0 {
-			all = append(all, Party{k.Name, k.Functions, k.openWishes(), k.Watch})
+			all = append(all, Party{k.Name, k.Functions, k.openWishes(), k.declares, k.Watch})
 		}
 	}
 	know := Learn(all, h.marks)

@@ -143,6 +143,7 @@ func (h *Host) Set(all []Source) {
 		if k == nil || k.Code != s.Code {
 			k = &known{lacks: map[string]bool{}}
 			k.wishes, _ = Wishes(s.Code)
+			k.declares, _ = Declares(s.Code)
 		}
 		if h.have[key] != nil && opens(k.Open, s.Open) {
 			h.refetch(k)
@@ -239,8 +240,10 @@ func (h *Host) connection(name string, c Connection, counts bool) (Verdict, erro
 	}
 	q := connectionQuestion(c)
 	q.Dry = !counts
-	watched, err := h.ask(name, 0, q, counts, func(r reply, _ bool) (e *Error) {
-		v, e = readVerdict(r)
+	watched, err := h.ask(name, 0, q, counts, func(r reply, watches bool) (e *Error) {
+		if v, e = readVerdict(r); e == nil && counts {
+			v.Starts = h.started(name, r.Starts, watches)
+		}
 		return e
 	})
 	if watched {
@@ -250,6 +253,9 @@ func (h *Host) connection(name string, c Connection, counts bool) (Verdict, erro
 			}
 		}
 		return Verdict{}, nil // also if it failed: else that would change something
+	}
+	if err != nil {
+		v = Verdict{}
 	}
 	return v, err
 }
@@ -295,6 +301,9 @@ func (h *Host) message(name, function string, m Message) (Change, error) {
 		if c, e = readChange(function, m, r); e == nil && !watches {
 			e = h.changed(name, m, c)
 		}
+		if e == nil {
+			c.Starts = h.started(name, r.Starts, watches)
+		}
 		return e
 	})
 	if watched {
@@ -320,6 +329,9 @@ func (h *Host) WebSocket(name string, m SocketMessage) (SocketChange, error) {
 	watched, err := h.ask(name, 0, socketQuestion(m), true, func(r reply, watches bool) (e *Error) {
 		if c, e = readSocket(m, r); e == nil && (c.Block || c.Text != nil) && !watches {
 			e = h.wrote(name)
+		}
+		if e == nil {
+			c.Starts = h.started(name, r.Starts, watches)
 		}
 		return e
 	})

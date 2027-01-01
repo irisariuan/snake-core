@@ -23,6 +23,8 @@ type access struct {
 	To []string `json:"to,omitempty"`
 	// Sites are the rules for the sites it reaches.
 	Sites []string `json:"sites,omitempty"`
+	// Triggers are those it can start (names.go).
+	Triggers []string `json:"triggers,omitempty"`
 	// Watch: what others read stays as it is (Write.aside).
 	Watch bool `json:"watch,omitempty"`
 }
@@ -36,6 +38,8 @@ func accessOf(name string, open []Wish) (a access) {
 				a.Stores = map[string]string{}
 			}
 			a.Stores[match.ExtensionKey(w.Name)] = w.Area(name)
+		case WishTrigger:
+			a.Triggers = append(a.Triggers, w.Name)
 		case WishTo:
 			a.To = append(a.To, match.ExtensionKey(w.Name))
 		case WishNetwork:
@@ -65,6 +69,8 @@ type deeds struct {
 	Writes []Write
 	Sends  []send
 	Calls  []call
+	// Starts go with the answer instead: whoever asked knows the device.
+	Starts []Start
 }
 
 type send struct {
@@ -106,8 +112,11 @@ type desk struct {
 	layers map[string]*layer
 	sends  []send
 	calls  []call
-	sites  *match.Set // of access.Sites, once it was needed
-	size   int        // of all texts of the call
+	starts []Start
+	// function is the one that is called.
+	function string
+	sites    *match.Set // of access.Sites, once it was needed
+	size     int        // of all texts of the call
 }
 
 // layer is what a call changed of an area.
@@ -118,7 +127,8 @@ type layer struct {
 	gen         uint64
 }
 
-func (d *desk) begin() {
+func (d *desk) begin(function string) {
+	d.function, d.starts = function, nil
 	d.open, d.layers, d.sends, d.calls, d.size = true, map[string]*layer{}, nil, nil, 0
 }
 
@@ -139,7 +149,8 @@ func (d *desk) end() (out deeds) {
 		}
 		return strings.Compare(a.Area+"\x00"+a.Name, b.Area+"\x00"+b.Name)
 	})
-	out.Sends, out.Calls = d.sends, d.calls
+	out.Sends, out.Calls, out.Starts = d.sends, d.calls, d.starts
+	d.starts = nil
 	d.open, d.layers, d.sends, d.calls = false, nil, nil, nil
 	return out
 }
@@ -291,6 +302,14 @@ func (d *desk) call(args []any) (any, error) {
 			return false, nil
 		}
 		return true, d.send(to, text(2))
+	case "start":
+		// Before the door, so that a mistake shows also while that is closed.
+		err := d.start(text(1), text(2))
+		if err == nil && !slices.Contains(d.access.Triggers, text(1)) {
+			d.starts = d.starts[:len(d.starts)-1]
+			return false, nil
+		}
+		return true, err
 	case "network":
 		return len(d.access.Sites) > 0, nil
 	case "fetch":

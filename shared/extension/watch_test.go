@@ -2,6 +2,7 @@ package extension
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -49,7 +50,7 @@ func TestWatch(t *testing.T) {
 			"do.example": "would set the value a in a storage that others read\nwould send a message to other\nwould ask GET https://a.example/x",
 		} {
 			v, err := h.Connection("w", Connection{Names: []string{site}, Port: 443, App: "app"})
-			if got := log(); err != nil || v != (Verdict{}) || got != want {
+			if got := log(); err != nil || !reflect.DeepEqual(v, Verdict{}) || got != want {
 				t.Errorf("%s: %+v %v %q", site, v, err, got)
 			}
 		}
