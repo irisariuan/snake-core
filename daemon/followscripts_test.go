@@ -156,7 +156,8 @@ func TestFollowedExtensions(t *testing.T) {
 
 // An extension of the rules used while new ones wait is in use.
 func TestAgreedExtensionsUsed(t *testing.T) {
-	for _, lines := range [][]string{{"extension:site.example;run:guard"}, {"@rules 2", `site.example -> run("guard")`}} {
+	for _, lines := range [][]string{{"extension:site.example;run:guard"}, {"@rules 2", `site.example -> run("guard")`},
+		{"@rules 2.1", "@place mitm", `use bad from extension "guard"`, "site.example and bad() -> drop"}} {
 		for _, p := range []config.Policy{{ID: 1, MITM: lines}, {ID: 1, MITMHeld: true, MITMAgreed: &config.MITMAgreed{Lines: lines}}} {
 			cfg := config.Default()
 			cfg.Policies = []config.Policy{p}

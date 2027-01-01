@@ -37,6 +37,16 @@ func (e *Engine) ForgetExtensions() { e.said.Forget() }
 // What an extension asks a site for itself is told to none: it would ask again
 // for each. They count as failed then.
 func (e *Engine) answers(f decide.Flow, look func(f decide.Flow)) *ruleset.Said {
+	return e.ask(f, look, func(name string, all []extension.Start) { e.Started(f, name, all) })
+}
+
+// looks is answers for an f that nobody opens now, as one to another site at the
+// same address: no trigger starts.
+func (e *Engine) looks(f decide.Flow, look func(f decide.Flow)) *ruleset.Said {
+	return e.ask(f, look, nil)
+}
+
+func (e *Engine) ask(f decide.Flow, look func(f decide.Flow), started func(string, []extension.Start)) *ruleset.Said {
 	if isErrand(f.App) {
 		return nil
 	}
@@ -46,7 +56,7 @@ func (e *Engine) answers(f decide.Flow, look func(f decide.Flow)) *ruleset.Said 
 	if !uses {
 		return nil
 	}
-	return askAll(f, place, look, &e.said, func(name string, all []extension.Start) { e.Started(f, name, all) })
+	return askAll(f, place, look, &e.said, started)
 }
 
 // Started tells the rules that an extension started triggers while it looked at the

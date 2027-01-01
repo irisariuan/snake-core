@@ -82,8 +82,8 @@ func Names(all []config.Extension) hiss.Extensions {
 // Asker asks extensions: Kept, which keeps what they said for a moment, or Now.
 type Asker interface {
 	// Says is what an extension says about a connection. starts are the triggers that
-	// it started just now.
-	Says(name string, c extension.Connection) (says ruleset.Says, starts []extension.Start)
+	// it started, if take is set: each goes to one who takes it.
+	Says(name string, c extension.Connection, take bool) (says ruleset.Says, starts []extension.Start)
 	// Told is what a function of one answers.
 	Told(q *hiss.Call, c extension.Connection) ruleset.Told
 }
@@ -94,10 +94,19 @@ type Now struct {
 	Function
 }
 
+// Says is Extension.Says.
+func (n Now) Says(name string, c extension.Connection, take bool) (says ruleset.Says, starts []extension.Start) {
+	if says, starts = n.Extension.Says(name, c); !take {
+		starts = nil
+	}
+	return says, starts
+}
+
 // All asks the extensions that look needs to know about, one after the other.
 // look decides the connection by what is said so far, or a part of it, and
-// remembers nothing. started, if not nil, is told of the triggers that were started:
-// what they set counts for the next look.
+// remembers nothing. started is told of the triggers that were started: what they set
+// counts for the next look. It is nil if there is no such connection, as in a look at
+// what would become of one.
 func All(look func(*ruleset.Said), of func() extension.Connection, who Asker, started func(name string, all []extension.Start)) *ruleset.Said {
 	said := &ruleset.Said{}
 	began := time.Now()
@@ -113,9 +122,9 @@ func All(look func(*ruleset.Said), of func() extension.Connection, who Asker, st
 			return said
 		case name != "":
 			names++
-			says, starts := who.Says(name, of())
+			says, starts := who.Says(name, of(), started != nil)
 			said.Set(name, says)
-			if len(starts) > 0 && started != nil {
+			if len(starts) > 0 {
 				started(name, starts)
 			}
 		default: // Said ends it after ruleset.MaxAsks
@@ -133,10 +142,12 @@ type Kept struct {
 }
 
 type answer struct {
-	says  ruleset.Says // of an extension
-	told  ruleset.Told // of a function
-	until time.Time
-	done  chan struct{} // not nil: being asked, closed when says is there
+	says ruleset.Says // of an extension
+	told ruleset.Told // of a function
+	// starts are the triggers that nobody has taken yet.
+	starts []extension.Start
+	until  time.Time
+	done   chan struct{} // not nil: being asked, closed when says is there
 }
 
 // Set says who asks the extensions; nil: they all count as failed.
@@ -163,10 +174,15 @@ func (s *Kept) Forget() {
 	s.mu.Unlock()
 }
 
-// Says is what the extension says about c, now or a moment ago. The triggers go to the
-// one who had it asked: they start once.
-func (s *Kept) Says(name string, c extension.Connection) (says ruleset.Says, starts []extension.Start) {
-	k := s.of("extension "+match.ExtensionKey(name), c, func(k *answer, ask Now) { k.says, starts = ask.Extension.Says(name, c) })
+// Says is what the extension says about c, now or a moment ago. The triggers of a look
+// wait that long for the connection itself.
+func (s *Kept) Says(name string, c extension.Connection, take bool) (says ruleset.Says, starts []extension.Start) {
+	k := s.of("extension "+match.ExtensionKey(name), c, func(k *answer, ask Now) { k.says, k.starts = ask.Extension.Says(name, c) })
+	if take {
+		s.mu.Lock()
+		starts, k.starts = k.starts, nil
+		s.mu.Unlock()
+	}
 	return k.says, starts
 }
 

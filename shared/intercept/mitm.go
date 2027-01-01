@@ -204,6 +204,18 @@ type settings struct {
 	policies map[int]list
 	// anywhere: some site is opened for some policy.
 	anywhere bool
+	// asks: some rules use names of an extension.
+	asks bool
+}
+
+// later runs f, which goes through the open connections by their rules: on its own if
+// those can ask a script about each, so that nothing that protects waits for it.
+func (s *settings) later(f func()) {
+	if s.asks {
+		go f()
+		return
+	}
+	f()
 }
 
 // list is a policy's list: it counts for the connections the policy takes (0:
@@ -379,6 +391,7 @@ func (m *Proxy) Configure(c config.MITM, policies map[int]config.Intercept) erro
 			h := m.compileHiss(p)
 			now.policies[id] = list{hiss: h, rules: inspect.Compile(p.Content, nil)}
 			now.anywhere = now.anywhere || h.any(-id)
+			now.asks = now.asks || len(h.rules.Set().Uses) > 0
 			continue
 		}
 		own := max(id, -id)
@@ -396,9 +409,11 @@ func (m *Proxy) Configure(c config.MITM, policies map[int]config.Intercept) erro
 	maps.DeleteFunc(m.pass, func(_ key, p pass) bool { return p.site })
 	open := slices.Collect(maps.Keys(m.open))
 	m.mu.Unlock()
-	for _, o := range open {
-		m.recheck(o)
-	}
+	now.later(func() {
+		for _, o := range open {
+			m.recheck(o)
+		}
+	})
 	if !c.On {
 		m.Hub.Stop()
 	}
@@ -1623,7 +1638,10 @@ func (m *Proxy) EndFakes() {
 	m.mu.Lock()
 	all := slices.Collect(maps.Keys(m.open))
 	m.mu.Unlock()
-	// Rules can ask an extension, which takes time.
+	c.later(func() { m.endFakes(c, all) })
+}
+
+func (m *Proxy) endFakes(c *settings, all []*open) {
 	all = slices.DeleteFunc(all, func(o *open) bool { return !o.answers(c) })
 	var stops []func()
 	m.mu.Lock()

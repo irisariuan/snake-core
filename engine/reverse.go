@@ -81,7 +81,7 @@ func (e *Engine) refusesName(f decide.Flow) func(name string) bool {
 			_, no = e.dec.RefusesLookup(f)
 		}
 		f := decide.Flow{App: f.App, Names: []string{name}, Lookup: true, KillOnly: f.KillOnly}
-		f.Extensions = e.answers(f, look)
+		f.Extensions = e.looks(f, look)
 		look(f)
 		return no
 	}

@@ -756,7 +756,8 @@ games.example and over_limit(60) and not $bonus -> drop
   it goes through the tunnel. One that only watches changes nothing.
 - A trigger starts while the extension looks at traffic, so some rule has to ask it for that, as
   `extension("Kids time")` or `run("Kids time")` does.
-- Functions also work in the MITM tab, and there the connection that they get has no address.
+- Functions also work in the MITM tab, and there the connection that they get
+  has no address and always the port 443, also for `http://`.
 
 - **A function** answers with a `boolean`, a `number` or a `text`, never with a place to send
   traffic to. It has 10 milliseconds, as `connection` has, and runs in the same script.

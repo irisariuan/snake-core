@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,5 +61,51 @@ play.example and $busy -> route`, "\n")
 	f := decide.Flow{Names: []string{"work.example"}}
 	if a := r.e.Told(f, q); a.Failed || a.Value.Num != 1 {
 		t.Errorf("%+v", a)
+	}
+}
+
+// Where several sites share an address each of them is asked about, but only what is
+// connected to starts something.
+func TestExtensionLooksStartNothing(t *testing.T) {
+	r := newRigWith(t, []config.Policy{{ID: 1, Name: "asks", Enabled: true, Tunnels: []string{"tokyo"}, Domains: strings.Split(`@rules 2.1
+use begun from extension "Kids"
+var busy = false
+on begun -> set($busy, true)
+extension("Kids") == "block" -> drop
+play.example and $busy -> route`, "\n")}}, func(c *config.Config) {
+		c.Extensions = []config.Extension{{Name: "Kids", Code: "// @trigger begun"}}
+	})
+	r.w.dns["school.example"] = []string{"192.0.2.90"}
+	r.w.dns["other.example"] = []string{"192.0.2.90"}
+	r.w.dns["play.example"] = []string{"192.0.2.81"}
+	r.w.dns["alone.example"] = []string{"192.0.2.91"}
+	asked := false
+	r.e.SetExtensions(func(_ string, c extension.Connection) (v extension.Verdict, _ error) {
+		if school := slices.Contains(c.Names, "school.example"); !c.Lookup && (school || slices.Contains(c.Names, "alone.example")) {
+			asked = asked || school
+			v.Starts = []extension.Start{{Trigger: "begun"}}
+		}
+		return v, nil
+	})
+	for _, n := range []string{"school.example", "other.example", "play.example", "alone.example"} {
+		r.lookup(t, n)
+	}
+	way := func(addr string) string {
+		t.Helper()
+		got, err := r.get(t, addr)
+		if err != nil {
+			t.Error(err)
+		}
+		return strings.TrimSuffix(got, ":"+addr)
+	}
+	if way("192.0.2.90:8443"); !asked {
+		t.Error("not asked about the other site")
+	}
+	if got := way("192.0.2.81:8443"); got != "direct" {
+		t.Error("a look started it:", got)
+	}
+	way("192.0.2.91:8443")
+	if got := way("192.0.2.81:8443"); got != "tokyo" {
+		t.Error("not started by a connection:", got)
 	}
 }

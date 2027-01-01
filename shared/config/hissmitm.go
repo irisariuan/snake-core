@@ -88,14 +88,17 @@ func (c *Config) HissSet(p Policy) (*hiss.Set, error) {
 	return set, err
 }
 
-// TabExtensions are the names of the extensions that a MITM tab runs, in either
-// version.
+// TabExtensions are the names of the extensions that a MITM tab runs or whose names it
+// uses, in either version.
 func TabExtensions(lines []string) (out []string) {
 	if !slices.ContainsFunc(lines, func(l string) bool { return tabRuns.MatchString(l) }) {
 		return nil
 	}
 	if IsHiss(lines) {
 		d, _ := interception.Compile(strings.Join(lines, "\n"), nil)
+		for _, u := range d.Set().Uses {
+			out = append(out, u.Extension)
+		}
 		for _, r := range d.Set().Rules {
 			for _, do := range r.Do {
 				if do.Name == "run" {

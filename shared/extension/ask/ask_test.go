@@ -32,6 +32,9 @@ func TestKept(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 		return extension.Verdict{Yes: true, Starts: []extension.Start{{Trigger: "done"}}}, nil
 	})
+	if _, starts := s.Says("Kids", c, false); len(starts) > 0 {
+		t.Error("a look starts something")
+	}
 	var all sync.WaitGroup
 	var starts atomic.Int32
 	for range 8 {
@@ -39,7 +42,7 @@ func TestKept(t *testing.T) {
 			if a := s.Told(q, c); a.Failed || a.Value.Num != 5 {
 				t.Errorf("%+v", a)
 			}
-			says, started := s.Says("Kids", c)
+			says, started := s.Says("Kids", c, true)
 			if starts.Add(int32(len(started))); !says.Yes {
 				t.Errorf("%+v", says)
 			}
