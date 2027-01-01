@@ -151,10 +151,12 @@ func TabMistake(lines []string) error {
 		return nil
 	}
 	if d, errs := interception.Compile(hissText(lines), nil); len(errs) == 0 {
-		if err := elsewhere(hissText(lines), hiss.Interception); err != nil {
-			return err
+		if len(d.Set().Rules) == 0 {
+			if err := elsewhere(hissText(lines), hiss.Interception); err != nil {
+				return err
+			}
 		}
-		return CheckHissApps(d.Set()) // the rest of NotYet stops no other rule
+		return CheckHissApps(d.Set()) // what else NotYet tells of stops no other rule
 	}
 	_, err := tabLines(lines)
 	return err
