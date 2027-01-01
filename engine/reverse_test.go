@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
@@ -314,7 +315,12 @@ func TestReverseDNSSniffed(t *testing.T) {
 	r.setSite(t, sitePolicy("route:**.site.example"))
 	refuses("no option")
 	r.setSite(t, sitePolicy(siteRule))
-	delete(r.e.tunnels, "tokyo")
+	// Another map: what Set left running may still read the old one.
+	left := maps.Clone(r.e.tunnels)
+	delete(left, "tokyo")
+	r.e.mu.Lock()
+	r.e.tunnels = left
+	r.e.mu.Unlock()
 	refuses("no tunnel")
 }
 
