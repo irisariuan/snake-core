@@ -363,7 +363,7 @@ func (e *Engine) answerLed(ctx context.Context, start time.Time, app config.App,
 			if app.Device != "" {
 				known = e.deviceNames(app.Device)
 			}
-			e.learn(app, known, server, answer{chain: []string{name}, addrs: addrs, ttl: ttl, ledTo: r.v.Redirect}, &rec)
+			e.learn(ctx, app, known, server, answer{chain: []string{name}, addrs: addrs, ttl: ttl, ledTo: r.v.Redirect}, &rec)
 		}
 	case typeSVCB, typeHTTPS:
 		// They would lead to the servers of the old name, with its keys

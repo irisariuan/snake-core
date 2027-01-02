@@ -101,7 +101,7 @@ func (w *elsewhere) Dial(ctx context.Context, app config.App, name string, port 
 func (w *elsewhere) Asker(app config.App, name string) mitm.Ask {
 	return func(ctx context.Context, network string, q []byte) []byte {
 		if f, own, first := w.led(ctx, name); first {
-			resp, _ := w.e.answerIn(ctx, time.Now(), app, w.e.resolverFor(f), network, q, &ledFlow{f, name}, 2)
+			resp, _ := w.e.answerIn(asOwn(ctx), time.Now(), app, w.e.resolverFor(f), network, q, &ledFlow{f, name}, 2)
 			if resp != nil || !w.lets(ctx, own) {
 				return resp
 			}

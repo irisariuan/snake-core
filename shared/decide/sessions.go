@@ -80,7 +80,7 @@ var checkSteps = stepTexts // replaced in tests
 // systems a service asks for all of them. A device of its server is its
 // own app, and policies that are not for the one who asked stay out.
 // unplaced and killOnly: as in Flow.
-func (e *Engine) Looked(s *Sessions, app config.App, at string, unplaced bool, names []string, addrs []netip.Addr, killOnly bool) {
+func (e *Engine) Looked(s *Sessions, app config.App, at string, unplaced bool, names []string, addrs []netip.Addr, killOnly, again bool) {
 	if len(addrs) == 0 {
 		return
 	}
@@ -99,7 +99,7 @@ func (e *Engine) Looked(s *Sessions, app config.App, at string, unplaced bool, n
 				continue
 			}
 		}
-		p.rules.Looked(p.p.ID, p.flow(Flow{App: app, At: at, Unplaced: unplaced, Names: names, Lookup: true, Sessions: s}), addrs)
+		p.rules.Looked(p.p.ID, p.flow(Flow{App: app, At: at, Unplaced: unplaced, Names: names, Lookup: true, Again: again, Sessions: s}), addrs)
 	}
 	s.Changed()
 }

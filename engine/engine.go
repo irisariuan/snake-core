@@ -276,6 +276,7 @@ func New(p Platform) *Engine {
 		setCh:       make(chan struct{}),
 	}
 	sessions.Now = e.Now
+	sessions.Cut = e.cutSoon
 	return e
 }
 
@@ -1390,7 +1391,7 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 		}
 		accept, reject = func() (net.Conn, error) { return in, nil }, func() { in.Close() }
 	}
-	f := e.withReverse(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port(), Into: into})
+	f := e.withReverse(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port(), Into: into, Again: own != nil})
 	if turnPort(dst.Port()) {
 		e.awaitHome(context.Background()) // as in callAs
 		f = e.callPolicy(f)
@@ -2080,7 +2081,10 @@ func (e *Engine) serveDNSTCP(app config.App, server netip.AddrPort, in net.Conn)
 // or "tcp"); the query goes on the same way, so a long answer that does
 // not fit a datagram still arrives whole over TCP.
 func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, q []byte) []byte {
-	ctx := context.Background()
+	return e.resolveIn(context.Background(), app, server, network, q)
+}
+
+func (e *Engine) resolveIn(ctx context.Context, app config.App, server netip.AddrPort, network string, q []byte) []byte {
 	if typ, ok := standType(q); ok {
 		ctx = context.WithValue(ctx, standing{}, typ)
 	}
@@ -2379,7 +2383,7 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 		a.chain = append(slices.Clone(a.chain), alias[1:]...)
 	}
 	if ok {
-		e.learn(app, known, server, a, &rec)
+		e.learn(ctx, app, known, server, a, &rec)
 	}
 	e.recordLookup(rec)
 	return resp, rec
@@ -2388,8 +2392,14 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 // errNobody: no way to a resolver that the policy allows.
 const errNobody = "no tunnel could ask"
 
+// ownAsk marks the context of a lookup that Snake does itself, for a connection that is
+// open or for nobody: no app asks.
+type ownAsk struct{}
+
+func asOwn(ctx context.Context) context.Context { return context.WithValue(ctx, ownAsk{}, true) }
+
 // learn keeps what the answer to a lookup of app says.
-func (e *Engine) learn(app config.App, known *names, server netip.AddrPort, a answer, rec *Record) {
+func (e *Engine) learn(ctx context.Context, app config.App, known *names, server netip.AddrPort, a answer, rec *Record) {
 	if app.Device == "" && len(a.addrs) > 0 {
 		known.askedAt(a.chain[0], server)
 	}
@@ -2401,7 +2411,7 @@ func (e *Engine) learn(app config.App, known *names, server netip.AddrPort, a an
 	dec, at, looking, pause := e.dec, e.at, e.unplaced(), e.pause
 	e.mu.RUnlock()
 	if paused := pause.Active(time.Now()); !paused || pause.KeepKill {
-		dec.Looked(e.sessions, app, at, looking, a.chain, a.addrs, paused)
+		dec.Looked(e.sessions, app, at, looking, a.chain, a.addrs, paused, ctx.Value(ownAsk{}) != nil)
 		e.Moved()
 	}
 }

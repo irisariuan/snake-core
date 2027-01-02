@@ -38,7 +38,7 @@ func TestNetworkDevices(t *testing.T) {
 	s := NewSessions()
 	a := netip.MustParseAddr("203.0.113.2")
 	for _, x := range []config.App{child, left, other, {Path: "/bin/curl"}} {
-		e.Looked(s, x, "", false, []string{"a.example"}, []netip.Addr{a}, false)
+		e.Looked(s, x, "", false, []string{"a.example"}, []netip.Addr{a}, false, false)
 	}
 	if l := s.List(); len(l) != 1 || l[0].Device != child.Device {
 		t.Errorf("sessions: %+v", l)

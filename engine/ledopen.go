@@ -35,8 +35,11 @@ type openFlows struct {
 	// looking: endBlocked runs or is about to; more: once more after that.
 	looking, more bool
 	// cut are the flows of datagrams that were cut, for which they are refused a while.
-	cut   map[quicFlow]*cutFlow
-	sweep int // size of cut at which those that are over are dropped
+	cut map[quicFlow]*cutFlow
+	// cuts are what Cut is still to do, and cutting says that someone does it.
+	cuts    []Cut
+	cutting bool
+	sweep   int // size of cut at which those that are over are dropped
 }
 
 // openFlow is an open connection, or flow of datagrams.
@@ -119,7 +122,7 @@ func (e *Engine) endUnled(o *openFlow) {
 
 // endBlocked ends the connections that a rule that cuts blocks now.
 func (e *Engine) endBlocked() {
-	if cuts, _ := e.Rules().Cuts(); !cuts {
+	if !e.Rules().Cuts() {
 		return
 	}
 	for _, o := range e.open.all() {
@@ -143,7 +146,7 @@ func (e *Engine) blocksOpen(o *openFlow) (by decide.Verdict, blocked bool) {
 	defer o.mu.Unlock()
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	if cuts, _ := e.dec.Cuts(); !cuts || e.unplaced() {
+	if !e.dec.Cuts() || e.unplaced() {
 		// What asks for the network blocks while that is not known, and it may
 		// turn out to be the same one: SetHome or Turned looks again.
 		return by, false
@@ -193,7 +196,7 @@ func (e *Engine) Moved() {
 }
 
 func (e *Engine) movedLocked() {
-	if _, moves := e.dec.Cuts(); moves {
+	if e.dec.Cuts() {
 		e.lookAgain()
 	}
 }
@@ -236,10 +239,13 @@ type Cut struct {
 	// connections alone do not count, as when the clock started it.
 	Device   string
 	Everyone bool
-	// By are the names of the connection that started the rule, none: no
-	// connection did. Programs open several to a site at a time, so others to
-	// it that are as new go on.
-	By []string
+	// By are the names of the connection that started the rule, and Addr is its
+	// address, which counts if it has none; neither: no connection did. Programs
+	// open several to a site at a time, so others to it that are as new go on.
+	By   []string
+	Addr netip.Addr
+	// At is when it started: what was opened after that goes on. Zero: now.
+	At time.Time
 	// Fits says which sites are meant, by the names of a connection, if they are
 	// known, and its address.
 	Fits func(names []string, addr netip.Addr) bool
@@ -252,11 +258,14 @@ const cutTogether = 2 * time.Second
 // rule is not among them, as it is not open yet when its rules are asked. It
 // returns how many ended. Call it without locks of this package.
 func (e *Engine) Cut(c Cut) (n int) {
-	dec, now := e.Rules(), time.Now()
+	dec, at := e.Rules(), c.At
+	if at.IsZero() {
+		at = time.Now()
+	}
 	for _, o := range e.open.all() {
 		switch {
 		case o.cut == nil, !c.Everyone && o.f.App.Device != c.Device:
-		case len(c.By) > 0 && len(o.f.Names) > 0 && o.f.Names[0] == c.By[0] && now.Sub(o.at) < cutTogether:
+		case o.at.After(at), c.startedBy(o.f) && at.Sub(o.at) < cutTogether:
 		case !dec.Covers(c.Policy, o.f.App), !c.Fits(o.f.Names, o.f.Dst) && (o.f.Into == "" || !c.Fits(o.into.Names, o.into.Dst)):
 		default:
 			o.cut(decide.Verdict{})
@@ -264,6 +273,48 @@ func (e *Engine) Cut(c Cut) (n int) {
 		}
 	}
 	return n
+}
+
+// startedBy: f goes to the site whose connection started the rule.
+func (c *Cut) startedBy(f decide.Flow) bool {
+	if len(c.By) > 0 {
+		return len(f.Names) > 0 && f.Names[0] == c.By[0]
+	}
+	return c.Addr.IsValid() && len(f.Names) == 0 && f.Dst == c.Addr
+}
+
+// cutSoon has Cut do what a rule asks for, on a goroutine of its own: the rule is
+// asked with locks held, and a connection waits for it.
+func (e *Engine) cutSoon(x ruleset.Ending) {
+	l := &e.open
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.m) == 0 {
+		return
+	}
+	l.cuts = append(l.cuts, Cut{Policy: x.Policy, Device: x.Device, Everyone: x.Everyone, By: x.By, Addr: x.Addr, At: time.Now(), Fits: x.Fits})
+	if l.cutting {
+		return
+	}
+	l.cutting = true
+	go func() {
+		for {
+			l.mu.Lock()
+			todo := l.cuts
+			l.cuts, l.cutting = nil, len(todo) > 0
+			l.mu.Unlock()
+			if len(todo) == 0 {
+				return
+			}
+			_, paused := e.Paused()
+			for _, c := range todo {
+				if paused && len(c.By) == 0 && !c.Addr.IsValid() {
+					continue // the clock or the network started it, as if no policy existed
+				}
+				e.Cut(c)
+			}
+		}
+	}()
 }
 
 // cutRefused is how long a flow of datagrams that was cut is refused. Nothing tells

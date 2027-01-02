@@ -283,7 +283,7 @@ only for the device that looked the name up. `type=` and `blockDNS=` do not.
 
 - **What is open stays open.** `if:` and a new `drop:` with `ttl=` count for
   connections made after them. Only a changed `redirect:` ends the connections it
-  leads elsewhere.
+  leads elsewhere. A `drop` in [Hiss](#two-versions) ends them from version 2.2 on.
 - **`drop:` with an expression** also looks at the names a site is an alias of.
 - **`blockDNS=`** stops lookups only. An app that still has an old address can
   connect to it later, once Snake has forgotten that name.
@@ -1085,6 +1085,13 @@ Rules are in version 2 if their first line is `@rules 2`. All others are in vers
   switches also change when it starts somewhere else. What `set` does then stays as it
   was: only `on join` starts. A start on the same network leaves the switches as they
   are.
+- From version 2.2 on a `drop` also ends the connections that are open when it begins to fit:
+  by the time, a variable, the network or a change of the rules. `drop(cut: false)` only
+  blocks new ones. While Snake looks for the network, or an extension has not
+  answered, nothing ends.
+- The action `cut`, also new in 2.2, ends open connections once: `login.example -> cut(media.example)`.
+  It is for every app that the policy is for. What a connection over UDP still sends is
+  refused for a minute, as nothing else tells the app that it ended.
 - After sleep Snake waits up to a minute until it knows the network, then does what
   was due meanwhile, for the last 24 hours at most. What was due while Snake did not
   run is not done later: the computer was off, routing was stopped, or on a phone the

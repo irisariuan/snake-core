@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 
 	"github.com/irisariuan/snake-core/shared/config"
 	hiss "github.com/irisariuan/snake-hiss"
@@ -60,6 +59,9 @@ type Flow struct {
 	// Opening: the connection is about to be opened, so what the rules
 	// decide is remembered. Not set by who only asks.
 	Opening bool
+	// Again: no app begins anything, Snake itself connects or asks, for a
+	// connection that is open or for nobody (ruleset.Flow.Again).
+	Again bool
 	// As, when not 0, is the policy that takes the flow though none of its
 	// rules does (config.Leak.WebRTC), if it runs.
 	As int
@@ -91,7 +93,7 @@ func (p *policy) flow(f Flow) ruleset.Flow {
 	return ruleset.Flow{
 		Facts:  facts,
 		Device: f.App.Device, Names: f.Names, Reverse: f.Reverse, Dst: f.Dst, Lead: f.Lead, Sessions: f.Sessions,
-		Opening: f.Opening, Lookup: f.Lookup, PastDrops: f.pastDrops, NoSteps: f.NoSteps, Extensions: f.Extensions,
+		Opening: f.Opening, Again: f.Again, Lookup: f.Lookup, PastDrops: f.pastDrops, NoSteps: f.NoSteps, Extensions: f.Extensions,
 	}
 }
 
@@ -284,8 +286,8 @@ type Engine struct {
 	reverse bool
 	// extensions: a policy has an extension: rule.
 	extensions bool
-	// moves: see Cuts.
-	moves bool
+	// cuts: see Cuts.
+	cuts bool
 	// rests are the policies that take nothing and have lines for HTTPS
 	// interception (see Rest).
 	rests []policy
@@ -424,7 +426,7 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 		e.dnsDrops = e.dnsDrops || pol.rules.BlocksDNS()
 		e.reverse = e.reverse || pol.rules.ReverseDNS()
 		e.extensions = e.extensions || len(pol.rules.Extensions()) > 0
-		e.moves = e.moves || pol.rules.Hiss() || pol.rules.Remembers()
+		e.cuts = e.cuts || pol.rules.Cuts()
 		e.ASNs = append(e.ASNs, pol.rules.ASNs()...)
 		for _, s := range pol.scopes {
 			noList = append(noList, s.rules.Missing()...)
@@ -682,7 +684,7 @@ func (e *Engine) walk(f Flow, wide *string, y *asked) Verdict {
 			v := e.verdict(p, f, config.Place{Action: config.ActionBlock}, r.Rule)
 			v.Against = r.Against
 			v.Pretend = match.Pretends(r.DropType, v.Pretend)
-			v.Cuts = DropsCut.Load()
+			v.Cuts = r.Cuts
 			return v
 		case ruleset.Route:
 			if r.Rule == RuleAll && pl.Action == config.PlaceRouterPolicy && config.Private(f.Dst) {
@@ -736,15 +738,10 @@ func (e *Engine) Asks(f Flow) string {
 	return f.Extensions.Needs()
 }
 
-// DropsCut: what drop blocks is also ended where it is open already. Rules in
-// version 1, 2 and 2.1 leave that open until it ends by itself. From 2.2 on each
-// rule says it (drop(cut: false)), and its answer takes the place of this.
-var DropsCut atomic.Bool
-
-// Cuts reports whether connections that are open can end because the rules are
-// others now, and moves whether that can happen with the same rules: by the time
-// of day, a variable or what was opened before.
-func (e *Engine) Cuts() (cuts, moves bool) { cuts = DropsCut.Load(); return cuts, cuts && e.moves }
+// Cuts reports whether connections that are open can end because a drop fits them now, as
+// each says from version 2.2 of the rules on: as the rules are others now, or by the time of
+// day, a variable or what was opened before.
+func (e *Engine) Cuts() bool { return e.cuts }
 
 // Covers reports whether the policy with this id is for the app, whatever site it connects to.
 func (e *Engine) Covers(id int, app config.App) bool {

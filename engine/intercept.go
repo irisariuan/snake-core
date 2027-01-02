@@ -231,7 +231,7 @@ func (e *Engine) ledSite(f decide.Flow, v decide.Verdict, name string) (string, 
 	}
 	return v.Redirect, func(ctx context.Context, network string, q []byte) []byte {
 		server := e.resolverFor(f) // the network may have changed
-		resp, _ := e.answerIn(ctx, time.Now(), f.App, server, network, q, &ledFlow{f, v.Redirect}, 2)
+		resp, _ := e.answerIn(asOwn(ctx), time.Now(), f.App, server, network, q, &ledFlow{f, v.Redirect}, 2)
 		return resp
 	}
 }
@@ -301,7 +301,7 @@ func (e *Engine) askFor(app config.App, name string) mitm.Ask {
 		if !server.IsValid() {
 			return nil
 		}
-		resp, _ := e.answer(ctx, app, server, network, q)
+		resp, _ := e.answer(asOwn(ctx), app, server, network, q)
 		return resp
 	}
 }
