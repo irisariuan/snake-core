@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/irisariuan/snake-core/shared/config"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -224,6 +225,18 @@ func (f Fields) spelled() {
 			}
 			f[k] = list(all)
 		}
+	}
+	// A policy's text can name its lists.
+	rules := f.texts("domains")
+	used, _ := config.UsedLists(rules)
+	to := map[string]string{}
+	for _, n := range used {
+		if one := norm.NFC.String(n); one != n {
+			to[n] = one
+		}
+	}
+	if len(to) > 0 {
+		f["domains"] = list(config.RenameInRules(rules, to))
 	}
 }
 

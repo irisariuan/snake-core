@@ -18,7 +18,6 @@ import (
 	"github.com/irisariuan/snake-core/shared/follow"
 	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/match"
-	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
 // What a followed router's policies are on this device. They are made again
@@ -779,7 +778,12 @@ func makeOwn(cfg *config.Config, states map[string]*followed, id int, keep bool)
 		p.Folder = cfg.Folders[x].Parent
 	}
 	on := !offWithin(cfg, folder, p.Folder)
-	p.Lists, p.Domains = ownLists(cfg, p.Lists), ownExtensions(cfg, p.Domains)
+	names := map[string]string{}
+	for i, n := range ownLists(cfg, p.Lists) {
+		names[p.Lists[i]] = n
+	}
+	p.RenameLists(names)
+	p.Domains = ownExtensions(cfg, p.Domains)
 	if config.IsHiss(p.Domains) && slices.Contains(config.ExtensionsIn(p.Domains), noExtension) {
 		return errors.New("its rules ask for an extension by a name that is put together or a parameter, so they cannot ask your copy of it: write the name itself into extension(...) on the router first")
 	}
@@ -1070,7 +1074,7 @@ func clashes(cfg *config.Config, err error) error {
 	for _, p := range cfg.Policies {
 		if text := strings.Join(p.Domains, "\n"); p.From == nil || !config.IsHiss(p.Domains) || !strings.Contains(text, noExtension) {
 			continue
-		} else if _, errs := ruleset.CompileHiss(text, nil); len(errs) > 0 {
+		} else if _, errs := config.CompileText(text, nil); len(errs) > 0 {
 			return fmt.Errorf("the policy %q of the router asks for an extension by a name that is put together or a parameter, and another extension on this device has the same name as one of the router's: rename that one", p.Name)
 		}
 	}
@@ -1179,9 +1183,8 @@ func (f *followed) policy(cfg *config.Config, saved config.Router, rp follow.Pol
 	default:
 		p.Selection = config.SelectLatency
 	}
-	for _, n := range rp.Lists {
-		p.Lists = append(p.Lists, cmp.Or(f.Lists[n], n))
-	}
+	p.Lists = rp.Lists
+	p.RenameLists(f.Lists)
 	// Such a policy's rules only block.
 	p.AllTraffic, p.AllTrafficRules = rp.Whole, rp.Whole && len(rp.Domains)+len(rp.ASNs)+len(rp.CIDRs)+len(rp.Lists) > 0
 	kill, via := rp.KillSwitch, false
@@ -1260,9 +1263,16 @@ func (f *followed) edit(cfg *config.Config, now, want config.Policy) (follow.Edi
 		}
 		n.KillSwitch = config.On(want.KillSwitch)
 	}
+	if names, ok := config.UsedLists(want.Domains); ok {
+		want.Lists = names
+	}
+	theirs := map[string]string{} // the router's names of its lists
+	for k, v := range f.Lists {
+		theirs[v] = k
+	}
 	if !slices.Equal(want.Domains, now.Domains) {
 		var err error
-		if n.Domains, err = f.rulesThere(want.Domains); err != nil {
+		if n.Domains, err = f.rulesThere(config.RenameInRules(want.Domains, theirs)); err != nil {
 			return e, err
 		}
 	}
@@ -1271,16 +1281,10 @@ func (f *followed) edit(cfg *config.Config, now, want config.Policy) (follow.Edi
 	if !slices.Equal(want.Lists, now.Lists) {
 		n.Lists = nil
 		for _, here := range want.Lists {
-			theirs := ""
-			for k, v := range f.Lists {
-				if v == here {
-					theirs = k
-				}
-			}
-			if theirs == "" {
+			if theirs[here] == "" {
 				return e, fmt.Errorf("the rule list %q is not on the router: use one of the router's lists", here)
 			}
-			n.Lists = append(n.Lists, theirs)
+			n.Lists = append(n.Lists, theirs[here])
 		}
 	}
 	a, b, l := now.Leak, want.Leak, &n.Leak

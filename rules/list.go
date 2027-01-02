@@ -18,7 +18,6 @@ import (
 	"github.com/irisariuan/snake-hiss/interception"
 	"github.com/irisariuan/snake-hiss/match"
 	"github.com/irisariuan/snake-hiss/rulefile"
-	"github.com/irisariuan/snake-hiss/ruleset"
 	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
@@ -205,7 +204,7 @@ func readHiss(lines []string) (Imported, error) {
 	if err := config.CheckList(got.List); err != nil {
 		return none, err
 	}
-	d, _ := ruleset.CompileHiss(strings.Join(lines, "\n"), nil)
+	d, _ := config.CompileText(strings.Join(lines, "\n"), nil)
 	if len(d.Extensions()) > 0 || config.IsNewer(strings.Join(lines, "\n")) && len(config.TabExtensions(lines)) > 0 {
 		return none, errors.New(rulefile.ErrExtension)
 	}

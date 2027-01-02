@@ -1387,6 +1387,9 @@ func (c *Config) validate(had hadText) error {
 			return fmt.Errorf("%s: %w", where, err)
 		}
 		c.Policies[i].MITM, c.Policies[i].Content = lines, rules
+		if names, ok := UsedLists(own.Domains); ok {
+			c.Policies[i].Lists, own.Lists = names, names
+		}
 		c.Policies[i].MITMHeld = own.MITMHeld && c.HasTab(c.Policies[i])
 		c.Policies[i].MITMAgreed = c.Policies[i].agreed()
 		c.Policies[i].tidyHere()
@@ -1513,6 +1516,9 @@ func CheckList(l RuleList) error {
 	text := strings.Join(l.Domains, "\n")
 	if err := checkHissText(text); err != nil {
 		return err
+	}
+	if names, _ := UsedLists(l.Domains); len(names) > 0 {
+		return errors.New("a rule list cannot use another one: choose both in the policy")
 	}
 	return noTurns(text, "a rule list cannot turn policies on or off: put this rule into a policy")
 }

@@ -137,7 +137,7 @@ func checkHiss(text string, o Options) Result {
 		set = d.Set()
 	} else {
 		var d *ruleset.Rules
-		d, errs = ruleset.CompileHissWith([]string{text}, nil, o.Names)
+		d, errs = config.CompileText(text, o.Names)
 		set = d.Set()
 	}
 	if len(errs) == 0 && place == hiss.Interception {
@@ -218,6 +218,13 @@ func checkHiss(text string, o Options) Result {
 			}
 		})
 	}
+	if place == hiss.Connections && o.Lists != nil {
+		for _, u := range hiss.ListUses(text) {
+			if !slices.Contains(o.Lists, u.Name) {
+				tell(u.Pos, u.End, fmt.Sprintf("there is no rule list %q", u.Name), false)
+			}
+		}
+	}
 	for _, s := range sets {
 		for _, n := range s.Notes(text) {
 			tell(min(n.Pos, len(text)), min(n.End, len(text)), n.Text, true)
@@ -225,7 +232,7 @@ func checkHiss(text string, o Options) Result {
 	}
 	if o.Cursor >= 0 {
 		res.Completion = hiss.Complete(text, bytesAt(text, o.Cursor), place,
-			hiss.Known{Sites: o.Recent.Names, Extensions: o.Extensions, Declares: o.Names, Networks: o.Networks, Policies: slices.Sorted(maps.Keys(o.Policies)), Devices: o.Devices})
+			hiss.Known{Sites: o.Recent.Names, Extensions: o.Extensions, Declares: o.Names, Networks: o.Networks, Policies: slices.Sorted(maps.Keys(o.Policies)), Devices: o.Devices, Lists: o.Lists})
 	}
 	return res
 }

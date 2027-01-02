@@ -367,10 +367,13 @@ func handler(d api) http.Handler {
 			return
 		}
 		o := rules.Options{Mode: q.Mode, Cursor: -1, Apps: q.Apps, Stat: runtime.GOOS != "ios" && runtime.GOOS != "android" && !control.FromController(r),
-			Extensions: d.Config().ExtensionNames(), Names: ask.Names(d.Config().Extensions), Networks: []string{}, Policies: map[string]int{}, NoApps: config.NoApps}
+			Extensions: d.Config().ExtensionNames(), Names: ask.Names(d.Config().Extensions), Networks: []string{}, Policies: map[string]int{}, Lists: []string{}, NoApps: config.NoApps}
 		conf := d.Config()
 		for _, p := range conf.Policies {
 			_, o.Policies[p.Name] = conf.PolicyNamed(p.Name)
+		}
+		for _, l := range conf.RuleLists {
+			o.Lists = append(o.Lists, l.Name)
 		}
 		for _, x := range d.Config().Routers {
 			o.Networks = append(o.Networks, x.Name)

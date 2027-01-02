@@ -37,50 +37,16 @@ func IsHiss(lines []string) bool {
 	return false
 }
 
-// HissTexts are the texts that a policy in Hiss goes by, for
-// ruleset.CompileHissAll: its own, then those of its lists. The lists in version 1
-// are one text, converted. The error is about a rule that has no form in Hiss: such
-// a text is not to be used, as the rule may be what blocks a site.
-func (c *Config) HissTexts(p Policy) ([]string, error) {
-	texts := []string{strings.Join(p.Domains, "\n")}
-	var old []string
-	var names []string // of the list that each of old is from
-	for _, n := range p.Lists {
-		l, ok := c.List(n)
-		switch {
-		case !ok:
-		case IsHiss(l.Domains):
-			texts = append(texts, strings.Join(l.Domains, "\n"))
-		default:
-			old = append(old, l.Domains...)
-			for _, r := range l.CIDRs {
-				old = append(old, "cidr:"+r)
-			}
-			for _, a := range l.ASNs {
-				old = append(old, "asn:"+strconv.Itoa(a))
-			}
-			for len(names) < len(old) {
-				names = append(names, n)
-			}
-		}
+// listLines are the rules of a list in version 1.
+func listLines(l RuleList) []string {
+	out := slices.Clone(l.Domains)
+	for _, r := range l.CIDRs {
+		out = append(out, "cidr:"+r)
 	}
-	if len(old) == 0 {
-		return texts, nil
+	for _, a := range l.ASNs {
+		out = append(out, "asn:"+strconv.Itoa(a))
 	}
-	var taken []string
-	for _, t := range texts {
-		for _, d := range hiss.Definitions(t) {
-			taken = append(taken, d.Name)
-		}
-	}
-	r := converted(old, taken)
-	for _, n := range r.Notes {
-		if n.Lost {
-			i := min(max(n.Line, 1), len(old)) - 1
-			return nil, fmt.Errorf("rule list %q: %q has no form in version 2 of the rules: %s", names[i], strings.TrimSpace(old[i]), n.Text)
-		}
-	}
-	return append(texts, r.Text), nil
+	return out
 }
 
 // kept are the last conversions: the same lists are converted when settings are
@@ -88,8 +54,8 @@ func (c *Config) HissTexts(p Policy) ([]string, error) {
 // a second.
 var kept struct {
 	sync.Mutex
-	keys [4][sha256.Size]byte
-	made [4]*convert.Result
+	keys [8][sha256.Size]byte
+	made [8]*convert.Result
 	next int
 }
 
@@ -135,7 +101,7 @@ func ExtensionsIn(lines []string) []string {
 	if !IsHiss(lines) {
 		return match.Extensions(lines)
 	}
-	d, _ := ruleset.CompileHiss(strings.Join(lines, "\n"), nil)
+	d, _ := CompileText(hissText(lines), nil)
 	return d.Extensions()
 }
 
@@ -165,7 +131,7 @@ func TabMistake(lines []string) error {
 
 // checkHissText checks rules in Hiss by themselves.
 func checkHissText(text string) error {
-	d, errs := ruleset.CompileHiss(text, nil)
+	d, errs := CompileText(text, nil)
 	if len(errs) == 0 && opensIn(text) {
 		tab, bad := interception.Compile(text, nil)
 		if errs = bad; len(errs) == 0 {
@@ -244,7 +210,7 @@ func (c *Config) Switches(p Policy) []ruleset.Switch {
 	if out, ok := switchesOf.m[key]; ok {
 		return out
 	}
-	d, _ := ruleset.CompileHiss(text, nil)
+	d, _ := CompileText(text, nil)
 	if switchesOf.m == nil || len(switchesOf.m) >= 16 {
 		switchesOf.m = map[[sha256.Size]byte][]ruleset.Switch{}
 	}
@@ -301,7 +267,7 @@ func noTurns(text, why string) error {
 	if !strings.Contains(text, "turn_o") {
 		return nil
 	}
-	if d, _ := ruleset.CompileHiss(text, nil); len(ruleset.Turns(d.Set())) > 0 {
+	if d, _ := CompileText(text, nil); len(ruleset.Turns(d.Set())) > 0 {
 		return errors.New(why)
 	}
 	return nil
@@ -336,10 +302,10 @@ func (c *Config) checkHiss(p Policy, had hadText) error {
 		return errors.New("a router joins no network, so on join(...) and on leave(...) cannot turn policies on or off here")
 	}
 	texts, err := c.HissTexts(p)
-	if err != nil || len(texts) == 1 {
+	if err != nil || len(texts.All) == 1 {
 		return err
 	}
-	_, errs := ruleset.CompileHissAll(texts, nil)
+	_, errs := texts.Compile(nil, nil)
 	if tab := c.TabTexts(p); len(errs) == 0 && len(tab) > 1 {
 		_, errs = interception.CompileAll(tab, nil)
 	}

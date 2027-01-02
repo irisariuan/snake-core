@@ -148,6 +148,18 @@ func (u units) inHiss() bool {
 	return config.IsHiss(texts(u["domains"])) || config.IsHiss(texts(u["mitm"]))
 }
 
+// form is how the rules say what a policy takes: in version 1, in version 2, or from
+// version 2.2 on with its rule lists and apps in the text.
+func (u units) form() int {
+	switch {
+	case config.IsNewer22(strings.Join(texts(u["domains"]), "\n")):
+		return 3
+	case u.inHiss():
+		return 2
+	}
+	return 1
+}
+
 // usesTags: a site line for a tag of the policy's apps means nothing without
 // them.
 func (u units) usesTags() bool { return slices.ContainsFunc(texts(u["domains"]), tag.MatchString) }
