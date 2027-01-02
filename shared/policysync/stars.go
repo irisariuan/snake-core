@@ -46,9 +46,7 @@ func (d *Doc) settle() {
 func (d *Doc) newer() bool {
 	return slices.ContainsFunc(slices.Concat(*d.list(policies), *d.list(lists)), func(x Fields) bool {
 		return slices.ContainsFunc([]string{"domains", "mitm"}, func(key string) bool {
-			text := x.texts(key)
-			i := slices.IndexFunc(text, func(l string) bool { return strings.TrimSpace(l) != "" })
-			return i >= 0 && config.IsNewer(text[i])
+			return config.IsNewer(strings.Join(x.texts(key), "\n"))
 		})
 	})
 }

@@ -53,7 +53,7 @@ func TestStarsInState(t *testing.T) {
 func TestOneTextFormat(t *testing.T) {
 	for first, format := range map[string]int{"a.example": Format, "@rules 2": Format, "@rules 2.1": oneTextFormat, "@rules 3": oneTextFormat} {
 		for _, d := range []*Doc{
-			{Policies: []Fields{{"uid": "u", "domains": []any{"", first, "b.example"}}}},
+			{Policies: []Fields{{"uid": "u", "domains": []any{"\ufeff", "", first, "b.example"}}}},
 			{Lists: []Fields{{"name": "L", "domains": []any{first}}}},
 		} {
 			if d.settle(); d.Format != format {
