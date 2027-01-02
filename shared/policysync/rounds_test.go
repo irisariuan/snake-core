@@ -398,6 +398,9 @@ func tidyHiss(c *config.Config) {
 		if !config.IsHiss(p.Domains) {
 			continue
 		}
+		if used, ok := config.UsedLists(p.Domains); ok {
+			p.Lists, p.Apps, p.ExcludeApps, p.RulesHere = used, nil, nil, nil
+		}
 		p.ASNs, p.CIDRs, p.MITM, p.MITMLists, p.MITMAuto, p.Content, p.MITMHeld, p.MITMAgreed = nil, nil, nil, nil, false, nil, false, nil
 		p.Apps = filter(p.Apps, covers)
 		if h := p.RulesHere; h != nil {
@@ -506,7 +509,7 @@ func (w *world) do(d *device, c *config.Config) string {
 		case 2, 3:
 			p.Domains = w.lines(4, ruleLines)
 			if w.is(40) {
-				p.Domains = append([]string{w.of(hissHeads...), ""}, w.some(hissLines...)...)
+				p.Domains = w.hiss(names(len(c.RuleLists), func(i int) string { return c.RuleLists[i].Name }))
 			}
 		case 4:
 			p.Apps = w.lines(2, appRules)
@@ -694,6 +697,9 @@ func (w *world) do(d *device, c *config.Config) string {
 			c.RuleLists = slices.Delete(c.RuleLists, i, i+1)
 			for k := range c.Policies {
 				c.Policies[k].Lists = filter(c.Policies[k].Lists, func(l string) bool { return l != n })
+				if config.IsNewer22(strings.Join(c.Policies[k].Domains, "\n")) {
+					c.Policies[k].Domains = filter(c.Policies[k].Domains, func(l string) bool { return !strings.Contains(l, fmt.Sprintf("use list %q", n)) })
+				}
 			}
 		}
 		return "list"
@@ -1274,21 +1280,25 @@ func TestRoundsAsSwift(t *testing.T) {
 	seed, _ := strconv.ParseUint(os.Getenv("SNAKE_SWIFT_SEED"), 10, 64)
 	const workers, rounds = 4, 25
 	if program == "" {
-		g, n, newer := &goDevices{}, 0, 0
+		g, n, newer := &goDevices{}, 0, [2]int{}
 		for p := range readKept[pair](t, kept) {
 			got := g.round(p.Q)
 			if a, b := got.plain(t), p.A.plain(t); a != b {
 				t.Fatalf("round %d is not as SnakeKit does it:\n%s", n, difference(a, b))
-			} else if strings.Contains(b, fmt.Sprintf(`"format": %d`, oneTextFormat)) {
-				newer++
+			} else {
+				for i, format := range []int{oneTextFormat, namedListsFormat} {
+					if strings.Contains(b, fmt.Sprintf(`"format": %d`, format)) {
+						newer[i]++
+					}
+				}
 			}
 			n++
 		}
 		if n < 100 {
 			t.Fatalf("only %d rounds", n)
 		}
-		if newer < 10 {
-			t.Fatalf("only %d rounds with rules in version 2.1", newer)
+		if newer[0] < 10 || newer[1] < 10 {
+			t.Fatalf("only %d rounds with rules in version 2.1 and 2.2", newer)
 		}
 	}
 	keep := make([][]pair, workers)

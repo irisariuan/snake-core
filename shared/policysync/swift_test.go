@@ -268,7 +268,7 @@ func (r dice) thing(d *Doc, k kind) Fields {
 		return f
 	case lists:
 		if r.is(25) {
-			return Fields{"name": r.of(listNames...), "domains": list(append([]string{r.of(hissHeads...)}, r.some(hissLines...)...))}
+			return Fields{"name": r.of(listNames...), "domains": list(r.hiss(listNames))}
 		}
 		return Fields{"name": r.of(listNames...), "domains": list(append(r.some(siteLines...), "x.example"))}
 	case mitmLists:
@@ -283,6 +283,23 @@ func (r dice) thing(d *Doc, k kind) Fields {
 		n = map[string]string{"Sorter": "sorter", "guard": "GUARD", "aé": "aÉ"}[n]
 	}
 	return Fields{"name": n, "code": r.of("1", "2", "3")}
+}
+
+// hiss is a text in version 2, 2.1 or 2.2, where it names rule lists.
+func (r dice) hiss(all []string) []string {
+	head := r.of("@rules 2", " @rules 2.1", "@rules 2.2")
+	out := append([]string{head}, r.some(hissLines...)...)
+	if head != "@rules 2.2" {
+		return out
+	}
+	if r.is(20) {
+		out = append(out, "@place app {", `app("Slack")`, "}")
+	}
+	for _, n := range r.some(all...) {
+		out = append(out, r.of(`use list %q`, `  use list %q # all of it`, `if app("Slack") { use list %q }`))
+		out[len(out)-1] = fmt.Sprintf(out[len(out)-1], n)
+	}
+	return out
 }
 
 // edit changes one thing of an item.
@@ -305,7 +322,7 @@ func (r dice) edit(d *Doc, k kind, f Fields) {
 		case 2:
 			f.put("domains", list(r.some(siteLines...)))
 			if r.is(25) {
-				f.put("domains", list(append([]string{"", " " + r.of(hissHeads...)}, r.some(hissLines...)...)))
+				f.put("domains", list(append([]string{""}, r.hiss(listNames)...)))
 			}
 		case 3:
 			f.put("apps", list(r.some("Safari", "tag=x Mail", "Chrome")))
