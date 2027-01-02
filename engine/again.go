@@ -110,11 +110,11 @@ func (e *Engine) addrsOf(ctx context.Context, app config.App, name string, typ d
 	if err != nil {
 		return nil, err
 	}
-	resp, rec := e.answer(ctx, app, server, "udp", q)
+	resp, rec := e.answer(asOwn(ctx), app, server, "udp", q)
 	if resp != nil {
 		var p dnsmessage.Parser
 		if h, err := p.Start(resp); err == nil && h.Truncated {
-			resp, rec = e.answer(ctx, app, server, "tcp", q)
+			resp, rec = e.answer(asOwn(ctx), app, server, "tcp", q)
 		}
 	}
 	if resp == nil {

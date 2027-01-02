@@ -152,7 +152,7 @@ func TestHissRemembers(t *testing.T) {
 	e.Joined(s, "", "k")
 	is("a.example", "direct")
 	is("b.example", "direct")
-	e.Looked(s, config.App{}, "", false, []string{"b.example"}, []netip.Addr{netip.MustParseAddr("203.0.113.1")}, false)
+	e.Looked(s, config.App{}, "", false, []string{"b.example"}, []netip.Addr{netip.MustParseAddr("203.0.113.1")}, false, false)
 	is("b.example", "tunnel")
 	Prune(s, c)
 	is("b.example", "tunnel")

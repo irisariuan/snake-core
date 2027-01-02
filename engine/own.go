@@ -92,5 +92,5 @@ func (e *Engine) ownDNS(server netip.AddrPort) net.Conn {
 // none) with the lookup's record. server is the resolver to ask, network
 // "udp" or "tcp".
 func (e *Engine) AskOwn(ctx context.Context, server netip.AddrPort, network string, q []byte) ([]byte, Record) {
-	return e.answer(ctx, config.App{}, server, network, q)
+	return e.answer(asOwn(ctx), config.App{}, server, network, q)
 }

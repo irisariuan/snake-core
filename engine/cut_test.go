@@ -375,3 +375,53 @@ func TestRuleCutsTogether(t *testing.T) {
 		t.Errorf("%d ended, not the old one alone", n)
 	}
 }
+
+// What Snake connects or looks up itself, for a connection that is open, starts nothing.
+func TestOwnConnectionsCutNothing(t *testing.T) {
+	r := newCutRig(t)
+	r.set("@rules 2.2\nbank.example|games.example -> cut(**)\non lookup(other.example) -> cut(**)")
+	r.e.real = resolver
+	bank := r.open("tcp", "bank.example")
+	dst := netip.MustParseAddrPort("198.51.100.12:8443")
+	for _, name := range []string{"bank.example", "games.example", "other.example"} {
+		c, _, err := r.e.dialTo(t.Context(), config.App{}, name, 8443, func(netip.Addr) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+	}
+	c, _, err := r.e.dialAs(t.Context(), config.App{}, []string{"bank.example"}, false, dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	time.Sleep(30 * time.Millisecond)
+	if !r.goesOn(bank) {
+		t.Error("the connection of the app ended")
+	}
+	r.open("tcp", "games.example")
+	if !r.wasReset(bank) {
+		t.Error("an app connects, and nothing ends")
+	}
+}
+
+// In a pause no rule of the clock or the network ends anything.
+func TestPauseCutsNothing(t *testing.T) {
+	r := newCutRig(t)
+	r.set("@rules 2.2\non time(22:00) -> cut(**)")
+	games := r.open("tcp", "games.example")
+	now := time.Now().UTC()
+	// A time zone in which it is 22:00 now.
+	r.e.SetZone(time.FixedZone("", ((22-now.Hour()+36)%24-12)*3600-now.Minute()*60))
+	r.e.SetPause(Pause{On: true})
+	r.e.Clock(r.e.Now().Add(-time.Minute), r.e.Now())
+	time.Sleep(30 * time.Millisecond)
+	if !r.goesOn(games) {
+		t.Fatal("it ended in a pause")
+	}
+	r.e.SetPause(Pause{})
+	r.e.Clock(r.e.Now().Add(-time.Minute), r.e.Now())
+	if !r.wasReset(games) {
+		t.Error("it is 22:00, and it goes on")
+	}
+}

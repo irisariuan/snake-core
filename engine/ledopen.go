@@ -306,7 +306,11 @@ func (e *Engine) cutSoon(x ruleset.Ending) {
 			if len(todo) == 0 {
 				return
 			}
+			_, paused := e.Paused()
 			for _, c := range todo {
+				if paused && len(c.By) == 0 && !c.Addr.IsValid() {
+					continue // the clock or the network started it, as if no policy existed
+				}
 				e.Cut(c)
 			}
 		}
