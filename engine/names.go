@@ -16,10 +16,13 @@ type names struct {
 	m  map[netip.Addr]nameEntry
 	// aliases are the CNAME chains of the names that have one, by name.
 	aliases map[string]aliasEntry
-	// resolvers are where a program here looked each name up last.
+	// resolvers are where a program here looked each name up last. They do not
+	// run out: a lookup at another resolver could leave outside the tunnel.
 	resolvers map[string]netip.AddrPort
 	max       int
 	now       func() time.Time
+	tidied    time.Time // when tidyLocked looked last
+	given     time.Time // when deviceNames gave it out last (Engine.devMu)
 }
 
 type nameEntry struct {
@@ -65,8 +68,74 @@ const (
 // long.
 const minNameLife = 10 * time.Minute
 
+// namesMax: names kept of this device's own programs. An iPhone gives the whole
+// core about 50 MB, and a name takes up to 1 KB.
+func namesMax(goos string) int {
+	if goos == "ios" {
+		return 10000
+	}
+	return 50000
+}
+
+// tidyEvery is how often what has run out leaves the memory. Without that it
+// stays until there are max of them, which takes weeks, and then for good.
+const tidyEvery = 5 * time.Minute
+
 func newNames(max int) *names {
 	return &names{m: map[netip.Addr]nameEntry{}, aliases: map[string]aliasEntry{}, max: max, now: time.Now}
+}
+
+// tidyLocked drops what has run out and counts no more, if it is time to.
+func (n *names) tidyLocked() {
+	now := n.now()
+	if n.tidied.IsZero() {
+		n.tidied = now
+	}
+	if now.Sub(n.tidied) < tidyEvery {
+		return
+	}
+	n.tidied = now
+	n.m = kept(n.m, func(e nameEntry) bool { return !now.After(e.exp) })
+	n.aliases = kept(n.aliases, func(e aliasEntry) bool {
+		if !now.After(e.exp) {
+			return true
+		}
+		for _, until := range e.avoid { // learnAlias still takes these over
+			if !now.After(until) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// kept is m with those that stay. It is a new map where some do not: one that
+// has been large keeps its memory, however few are left in it.
+func kept[K comparable, V any](m map[K]V, stays func(V) bool) map[K]V {
+	n := 0
+	for _, v := range m {
+		if stays(v) {
+			n++
+		}
+	}
+	if n == len(m) {
+		return m
+	}
+	out := make(map[K]V, n)
+	for k, v := range m {
+		if stays(v) {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// empty reports whether nothing is remembered that still counts.
+func (n *names) empty() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.tidyLocked()
+	return len(n.m) == 0 && len(n.aliases) == 0 && len(n.resolvers) == 0
 }
 
 func (n *names) add(addr netip.Addr, chain []string, ttl time.Duration) {
@@ -80,6 +149,7 @@ func (n *names) keep(addr netip.Addr, chain []string, ttl time.Duration, ledTo s
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	n.tidyLocked()
 	now := n.now()
 	addr = addr.Unmap()
 	if _, ok := n.m[addr]; !ok && len(n.m) >= n.max {
@@ -162,6 +232,7 @@ func (n *names) avoidTunnel(chain []string, id string, long time.Duration) {
 }
 
 func (n *names) setAliasLocked(name string, e aliasEntry) {
+	n.tidyLocked()
 	if _, ok := n.aliases[name]; !ok && len(n.aliases) >= n.max {
 		for old := range n.aliases { // any one
 			delete(n.aliases, old)

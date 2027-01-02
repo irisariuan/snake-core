@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"runtime"
@@ -197,6 +198,7 @@ type Engine struct {
 	// this computer's or another device's connections are matched.
 	devMu    sync.Mutex
 	devNames map[string]*names
+	devSwept time.Time // when deviceNames last looked for devices that are gone
 
 	// virtual are resolver addresses that exist only inside the
 	// capture; lookups sent there go to one of real() (SetResolvers).
@@ -260,7 +262,7 @@ func New(p Platform) *Engine {
 		plat:     p,
 		dec:      decide.New(config.Default(), nil),
 		tunnels:  map[string]Tunnel{},
-		names:    newNames(50000),
+		names:    newNames(namesMax(runtime.GOOS)),
 		sessions: sessions,
 		devNames: map[string]*names{},
 		recs:     make([]Record, 0, recordsKept),
@@ -340,10 +342,18 @@ const deviceNamesMax = 10000
 func (e *Engine) deviceNames(device string) *names {
 	e.devMu.Lock()
 	defer e.devMu.Unlock()
-	n := e.devNames[device]
+	n, now := e.devNames[device], time.Now()
 	if n == nil {
 		n = newNames(deviceNamesMax)
 		e.devNames[device] = n
+	}
+	n.given = now
+	if now.Sub(e.devSwept) >= tidyEvery {
+		// In gateway mode a device without a name goes by its address, and
+		// devices take new ones all the time: those of the past go. Not one that
+		// was asked for just now: what a lookup found may be on its way into it.
+		e.devSwept = now
+		maps.DeleteFunc(e.devNames, func(_ string, n *names) bool { return now.Sub(n.given) >= tidyEvery && n.empty() })
 	}
 	return n
 }

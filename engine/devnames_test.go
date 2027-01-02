@@ -33,6 +33,24 @@ func TestDeviceNamesStayWithDevices(t *testing.T) {
 	}
 }
 
+// Devices that are gone leave nothing behind: in gateway mode one without a
+// name goes by its address, and that changes.
+func TestDevicesOfThePastGo(t *testing.T) {
+	e := &Engine{names: newNames(10), devNames: map[string]*names{}}
+	old := time.Now().Add(-time.Hour)
+	for _, d := range []string{"gone", "quiet", "new"} {
+		e.deviceNames(d).given = old
+	}
+	e.deviceNames("quiet").add(netip.MustParseAddr("203.0.113.7"), []string{"a.example"}, time.Hour)
+	e.devNames["quiet"].given = old
+	e.deviceNames("new") // a lookup is on its way
+	e.devSwept = old
+	e.deviceNames("new")
+	if len(e.devNames) != 2 || e.devNames["gone"] != nil {
+		t.Errorf("%v", e.devNames)
+	}
+}
+
 // Gateway mode: connections from a stranger (far away, forwarded) are
 // refused before anything else; a device never counts as one.
 func TestStrangersAreRefused(t *testing.T) {
