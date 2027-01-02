@@ -53,6 +53,7 @@ func (d *Daemon) WatchClock(ctx context.Context) {
 			turns, profile := d.eng.Clock(from, to)
 			w.wait(turns, profile)
 		}
+		d.eng.Moved() // the time of day did, and what rules set by it
 		if len(w.turns) == 0 || time.Now().Before(w.again) {
 			continue
 		}

@@ -120,12 +120,17 @@ func (e *Engine) blocksInto(f decide.Flow, names []string, addr netip.Addr) (dec
 	if f.Into == "" {
 		return decide.Verdict{}, false
 	}
+	v := e.planOr(e.intoOf(f, names, addr), false).v
+	return v, v.Action == config.ActionBlock
+}
+
+// intoOf is f as its app's own connection to f.Into (see blocksInto).
+func (e *Engine) intoOf(f decide.Flow, names []string, addr netip.Addr) decide.Flow {
 	if len(names) == 0 {
 		names = e.namedBy(f.App, f.Into)
 	}
 	if a, err := netip.ParseAddr(f.Into); err == nil {
 		names, addr = nil, a
 	}
-	v := e.planOr(decide.Flow{App: f.App, Names: names, Dst: addr, Network: f.Network, Port: f.Port}, false).v
-	return v, v.Action == config.ActionBlock
+	return decide.Flow{App: f.App, Names: names, Dst: addr, Network: f.Network, Port: f.Port}
 }

@@ -30,6 +30,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/rdns"
 	"github.com/irisariuan/snake-core/shared/securedns"
 	"github.com/irisariuan/snake-core/tag"
+	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
 // Platform is what the operating system shim provides.
@@ -439,10 +440,11 @@ func (e *Engine) who(network string, src, dst netip.AddrPort) (config.App, bool)
 
 // Set swaps in a compiled configuration and the running tunnels.
 // Connections already open keep their route, but for those that a redirect:
-// rule leads elsewhere now (ledopen.go).
+// rule leads elsewhere now or a rule cuts (ledopen.go).
 func (e *Engine) Set(dec *decide.Engine, tunnels map[string]Tunnel) {
 	e.set(func() { e.dec, e.tunnels = dec, tunnels })
 	e.led.forgetFailed()
+	e.open.letGo()
 	go e.endLed()
 }
 
@@ -581,6 +583,7 @@ func (e *Engine) setHomeLocked(at string, routes map[string]RouterRoute) {
 	e.at, e.home = at, routes
 	e.homeBy = time.Time{}
 	e.notifyLocked()
+	e.lookAgain()
 }
 
 // At is the key of the saved router whose network the device is on, "" for
@@ -683,6 +686,7 @@ func (e *Engine) Turned() {
 	if len(e.turned) > 0 {
 		e.turned = nil
 		e.notifyLocked()
+		e.lookAgain()
 	}
 	e.mu.Unlock()
 }
@@ -707,6 +711,7 @@ func (e *Engine) SetPause(p Pause) {
 	e.pause = p
 	e.mu.Unlock()
 	e.held.closeAll()
+	e.open.letGo()
 	now := time.Now()
 	if !p.Active(now) {
 		go e.endLed()
@@ -858,6 +863,8 @@ type route struct {
 	directName string
 	// still (lookups only): see unchanged, from just before this was chosen.
 	still func() bool
+	// said is what extensions said about it (decide.Flow.Extensions).
+	said *ruleset.Said
 }
 
 type namedTunnel struct {
@@ -893,7 +900,13 @@ func (e *Engine) plan(f decide.Flow) route {
 	f.Extensions = e.answers(f, func(f decide.Flow) { e.planNow(f, false) })
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return e.weighLocked(e.planLocked(f, f.Network != ""), f)
+	opening := f.Network != ""
+	r := e.weighLocked(e.planLocked(f, opening), f)
+	r.said = f.Extensions
+	if opening {
+		e.movedLocked()
+	}
+	return r
 }
 
 // planOr says where the rules send a flow, for all that goes by them, where an
@@ -1357,6 +1370,13 @@ func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.Addr
 // (again.go), and own gets where a redirect: rule leads it, before accept.
 // into, with own: it is opened to that site instead (elsewhere.go).
 func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Led, into string, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
+	var program net.Conn // as it was accepted
+	answer := accept
+	accept = func() (net.Conn, error) {
+		c, err := answer()
+		program = c
+		return c, err
+	}
 	known := chain // not only by what the connection says
 	sniffed := into == "" && e.sniffs(chain, shared, dst)
 	if sniffed {
@@ -1528,9 +1548,20 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 	var ours atomic.Bool // Snake ended it
 	inside, outside := in, out
 	end := func() { ours.Store(true); inside.Close(); outside.Close() }
+	o := &openFlow{f: f, v: r.v, said: r.said, lead: leadOf(dst, to), cut: func(decide.Verdict) {
+		ours.Store(true)
+		if c, ok := program.(interface{ Reset() error }); ok {
+			c.Reset()
+		}
+		end()
+	}}
 	if own == nil {
-		defer e.ledOpen(still, f, r.v, end)()
+		o.end = end
 	}
+	if f.Into != "" {
+		o.into = e.intoOf(f, nil, o.lead)
+	}
+	defer e.ledOpen(still, o)()
 	if own == nil && (dst.Port() == 80 || e.intercepts(app, opener, dst)) {
 		var done bool
 		redial := func(ctx context.Context) (net.Conn, error) {
@@ -1780,7 +1811,20 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	if !ok {
 		return
 	}
+	k := quicFlow{sniffKey(app), src, dst}
+	by, cut := e.open.refuses(k)
+	if cut && by == nil {
+		return
+	}
 	chain, shared := e.namesOf(app, "udp", dst)
+	if cut {
+		rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: *by, Via: "block"}
+		if len(chain) > 0 {
+			rec.Name = chain[0]
+		}
+		e.record(rec)
+		return
+	}
 	known := chain
 	if e.sniffs(chain, shared, dst) {
 		var ended func()
@@ -1858,7 +1902,11 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	e.record(rec)
 	defer e.sessions.Opened(app.Device, chain, dst.Addr()).Close()
 	defer e.calls.opened(app, rec.Verdict)()
-	defer e.ledOpen(still, f, r.v, func() { in.Close(); out.Close() })()
+	end := func() { in.Close(); out.Close() }
+	defer e.ledOpen(still, &openFlow{f: f, v: r.v, said: r.said, lead: leadOf(dst, to), end: end, cut: func(by decide.Verdict) {
+		e.open.refuse(k, by)
+		end()
+	}})()
 	e.relayUDP(in, out)
 }
 
@@ -2354,6 +2402,7 @@ func (e *Engine) learn(app config.App, known *names, server netip.AddrPort, a an
 	e.mu.RUnlock()
 	if paused := pause.Active(time.Now()); !paused || pause.KeepKill {
 		dec.Looked(e.sessions, app, at, looking, a.chain, a.addrs, paused)
+		e.Moved()
 	}
 }
 

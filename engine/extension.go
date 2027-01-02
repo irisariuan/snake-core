@@ -67,6 +67,7 @@ func (e *Engine) Started(f decide.Flow, name string, all []extension.Start) {
 	f.At, f.Unplaced, f.Sessions = e.at, e.unplaced(), e.sessions
 	e.mu.RUnlock()
 	dec.Started(f, name, all)
+	e.Moved()
 }
 
 // Told is what a function of an extension answers about a connection whose content
