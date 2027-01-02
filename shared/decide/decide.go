@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/irisariuan/snake-core/shared/config"
 	hiss "github.com/irisariuan/snake-hiss"
@@ -133,6 +134,9 @@ type Verdict struct {
 	// Pretend: a blocked TCP connection is opened and never answered
 	// (config.Policy.DropMode) instead of refused.
 	Pretend bool `json:"pretend,omitempty"`
+	// Cuts: it is blocked by a rule that also ends the connections that are
+	// open already (engine: ledopen.go).
+	Cuts bool `json:"-"`
 	// WebRTC: the calls of the same app go this way too.
 	WebRTC bool `json:"-"`
 	// Redirect is the name or address to connect to instead (redirect:
@@ -280,6 +284,8 @@ type Engine struct {
 	reverse bool
 	// extensions: a policy has an extension: rule.
 	extensions bool
+	// moves: see Cuts.
+	moves bool
 	// rests are the policies that take nothing and have lines for HTTPS
 	// interception (see Rest).
 	rests []policy
@@ -418,6 +424,7 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 		e.dnsDrops = e.dnsDrops || pol.rules.BlocksDNS()
 		e.reverse = e.reverse || pol.rules.ReverseDNS()
 		e.extensions = e.extensions || len(pol.rules.Extensions()) > 0
+		e.moves = e.moves || pol.rules.Hiss() || pol.rules.Remembers()
 		e.ASNs = append(e.ASNs, pol.rules.ASNs()...)
 		for _, s := range pol.scopes {
 			noList = append(noList, s.rules.Missing()...)
@@ -675,6 +682,7 @@ func (e *Engine) walk(f Flow, wide *string, y *asked) Verdict {
 			v := e.verdict(p, f, config.Place{Action: config.ActionBlock}, r.Rule)
 			v.Against = r.Against
 			v.Pretend = match.Pretends(r.DropType, v.Pretend)
+			v.Cuts = DropsCut.Load()
 			return v
 		case ruleset.Route:
 			if r.Rule == RuleAll && pl.Action == config.PlaceRouterPolicy && config.Private(f.Dst) {
@@ -726,6 +734,27 @@ func (e *Engine) Asks(f Flow) string {
 	f.Extensions.Needs()
 	e.Decide(f)
 	return f.Extensions.Needs()
+}
+
+// DropsCut: what drop blocks is also ended where it is open already. Rules in
+// version 1, 2 and 2.1 leave that open until it ends by itself. From 2.2 on each
+// rule says it (drop(cut: false)), and its answer takes the place of this.
+var DropsCut atomic.Bool
+
+// Cuts reports whether connections that are open can end because the rules are
+// others now, and moves whether that can happen with the same rules: by the time
+// of day, a variable or what was opened before.
+func (e *Engine) Cuts() (cuts, moves bool) { cuts = DropsCut.Load(); return cuts, cuts && e.moves }
+
+// Covers reports whether the policy with this id is for the app, whatever site it connects to.
+func (e *Engine) Covers(id int, app config.App) bool {
+	return slices.ContainsFunc(e.pols, func(p policy) bool {
+		if p.p.ID != id {
+			return false
+		}
+		dests, plain := p.dests(app, nil)
+		return plain || len(dests) > 0
+	})
 }
 
 // UsesExtensions reports whether a policy has an extension: rule, or a use line.

@@ -333,12 +333,25 @@ func (c *Stack) tcp(r *tcp.ForwarderRequest) {
 			}
 			r.Complete(false)
 			ep.SocketOptions().SetKeepAlive(true)
-			conn, err = gonet.NewTCPConn(wq, ep), nil
+			conn, err = &tcpConn{gonet.NewTCPConn(wq, ep), ep}, nil
 		})
 		return
 	}
 	reject := func() { once.Do(func() { r.Complete(true) }) }
 	go c.h.TCP(src, dst, accept, reject)
+}
+
+// tcpConn is the program's side of a connection.
+type tcpConn struct {
+	*gonet.TCPConn
+	ep tcpip.Endpoint
+}
+
+// Reset closes the connection with a reset: the program sees that it was broken
+// off, not that all has arrived.
+func (c *tcpConn) Reset() error {
+	c.ep.SocketOptions().SetLinger(tcpip.LingerOption{Enabled: true}) // with no time to linger
+	return c.Close()
 }
 
 func (c *Stack) udp(r *udp.ForwarderRequest) {
