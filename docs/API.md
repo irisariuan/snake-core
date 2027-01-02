@@ -66,6 +66,7 @@ marked thing or rule under a new name gets the mark too. To remove a mark, send
 |---|---|---|
 | `POST /v1/rules/check` | C | Colors, mistakes and suggestions for a rule editor. Of a policy's text in version 2.1 it also checks the MITM rules, and `mitm` is how many of them open sites |
 | `POST /v1/rules/format` | C | Rules in version 2 in the usual form |
+| `POST /v1/rules/blocks` | C | The place blocks of a policy's text and whether each works on this device (`on`, `off`, `held`, `mitm_off`, `empty`), with what is lost by one that is off. `{}` gives those of all saved policies |
 | `POST /v1/colours` | C | Colors for code in an editor. `type` is its content type: JavaScript, JSON, HTML, XML or CSS. Nothing is saved |
 | `POST /v1/rules/convert` | C | Rules of version 1 in version 2, with notes on what differs. `lists` says that the policy uses rule lists. Nothing is saved |
 | `POST /v1/rules/upgrade` | C | Rules of version 2 (`text`: of a policy, `tab`: of its MITM tab) as one text in version 2.1 with the same meaning, with notes on what differs. Nothing is saved. The policy then has this text as its `domains` and no `mitm` |

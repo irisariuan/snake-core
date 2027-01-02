@@ -671,6 +671,12 @@ func TestMITMAutoSwitch(t *testing.T) {
 	if code, body := call("POST", "/v1/mitm/needs", `{"policy":{"domains":["redirect:a.test;to:c.test"],"mitm_auto":true}}`); code != http.StatusOK || !strings.Contains(string(body), `"state":"auto"`) {
 		t.Errorf("%d %s", code, body)
 	}
+	if code, body := call("POST", "/v1/rules/blocks", `{"policy":{"domains":["@rules 2.2","@place policy {","a.test","}"]}}`); code != http.StatusOK || !strings.Contains(string(body), `[{"place":"policy","from":2,"to":4,"state":"on"}]`) {
+		t.Errorf("%d %s", code, body)
+	}
+	if code, body := call("POST", "/v1/rules/blocks", `{}`); code != http.StatusOK || !strings.Contains(string(body), `{"policies":{}}`) {
+		t.Errorf("%d %s", code, body)
+	}
 	put(false, func(p map[string]any) { all(p); p["mitm_auto"] = false })
 	if d.Config().Policies[0].MITMAuto {
 		t.Error("cannot be switched off")
