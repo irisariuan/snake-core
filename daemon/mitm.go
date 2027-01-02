@@ -304,6 +304,33 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 		}
 		writeJSON(w, sites)
 	})
+	// The place blocks of a policy, maybe one that is not saved, and whether each works
+	// here: {"policy"} -> []config.Block; {} -> those of all saved ones that have some,
+	// {"policies": {ID: []config.Block}}.
+	mux.HandleFunc("POST /v1/rules/blocks", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Policy *config.Policy }
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, configMax)).Decode(&q); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		needs.Lock()
+		defer needs.Unlock()
+		if r.Context().Err() != nil {
+			return
+		}
+		c := d.Config()
+		if q.Policy != nil {
+			writeJSON(w, append([]config.Block{}, c.Blocks(*q.Policy)...))
+			return
+		}
+		all := map[int][]config.Block{}
+		for _, p := range c.Policies {
+			if b := c.Blocks(p); len(b) > 0 {
+				all[p.ID] = b
+			}
+		}
+		writeJSON(w, map[string]any{"policies": all})
+	})
 	// Reads the text of a list that policies share (config.MITMList), and
 	// writes one as text. Nothing is saved, as with /v1/lists/read.
 	mux.HandleFunc("POST /v1/mitm/lists/read", func(w http.ResponseWriter, r *http.Request) {
