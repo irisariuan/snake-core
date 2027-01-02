@@ -59,8 +59,8 @@ func TestOldNamesGo(t *testing.T) {
 		now = now.Add(25 * time.Hour)
 	}
 	n.add(addr(99999), []string{"late.example"}, time.Minute)
-	if len(n.m) != 1 || len(n.aliases) != 0 || len(n.resolvers) != 0 {
-		t.Errorf("%d addresses, %d aliases and %d resolvers stay", len(n.m), len(n.aliases), len(n.resolvers))
+	if len(n.m) != 1 || len(n.aliases) != 0 {
+		t.Errorf("%d addresses and %d aliases stay", len(n.m), len(n.aliases))
 	}
 
 	// What still counts stays, each for its own time.
@@ -80,6 +80,9 @@ func TestOldNamesGo(t *testing.T) {
 	// also where the chain has run out before.
 	n.avoidTunnel([]string{name, "cdn.example"}, "tokyo", unknownLife)
 	now = now.Add(23 * time.Hour)
+	if r, _ := n.resolverOf(name); r != res {
+		t.Errorf("its resolver is forgotten: %v", r)
+	}
 	n.add(addr(99998), []string{"more.example"}, time.Minute)
 	if n.alias(name).chain != nil {
 		t.Error("the chain counts for too long")

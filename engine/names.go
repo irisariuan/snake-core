@@ -16,17 +16,13 @@ type names struct {
 	m  map[netip.Addr]nameEntry
 	// aliases are the CNAME chains of the names that have one, by name.
 	aliases map[string]aliasEntry
-	// resolvers are where a program here looked each name up last.
-	resolvers map[string]resolverEntry
+	// resolvers are where a program here looked each name up last. They do not
+	// run out: a lookup at another resolver could leave outside the tunnel.
+	resolvers map[string]netip.AddrPort
 	max       int
 	now       func() time.Time
 	tidied    time.Time // when tidyLocked looked last
 	given     time.Time // when deviceNames gave it out last (Engine.devMu)
-}
-
-type resolverEntry struct {
-	at  netip.AddrPort
-	exp time.Time
 }
 
 type nameEntry struct {
@@ -111,7 +107,6 @@ func (n *names) tidyLocked() {
 		}
 		return false
 	})
-	n.resolvers = kept(n.resolvers, func(e resolverEntry) bool { return !now.After(e.exp) })
 }
 
 // kept is m with those that stay. It is a new map where some do not: one that
@@ -337,9 +332,8 @@ func (n *names) asked(addr netip.Addr, name string) bool {
 func (n *names) askedAt(name string, resolver netip.AddrPort) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.tidyLocked()
 	if n.resolvers == nil {
-		n.resolvers = map[string]resolverEntry{}
+		n.resolvers = map[string]netip.AddrPort{}
 	}
 	if _, ok := n.resolvers[name]; !ok && len(n.resolvers) >= n.max {
 		for old := range n.resolvers { // any one
@@ -347,19 +341,15 @@ func (n *names) askedAt(name string, resolver netip.AddrPort) {
 			break
 		}
 	}
-	n.resolvers[name] = resolverEntry{resolver, n.now().Add(aliasLife)}
+	n.resolvers[name] = resolver
 }
 
-// resolverOf returns the resolver that name was looked up at last, for as long
-// as its chain counts (aliasLife).
+// resolverOf returns the resolver that name was looked up at last.
 func (n *names) resolverOf(name string) (netip.AddrPort, bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	r, ok := n.resolvers[name]
-	if !ok || n.now().After(r.exp) {
-		return netip.AddrPort{}, false
-	}
-	return r.at, true
+	return r, ok
 }
 
 func (n *names) forgetResolvers() {

@@ -45,8 +45,8 @@ func TestDevicesOfThePastGo(t *testing.T) {
 	e.devNames["quiet"].given = old
 	e.deviceNames("new") // a lookup is on its way
 	e.devSwept = old
-	e.deviceNames("next")
-	if len(e.devNames) != 3 || e.devNames["gone"] != nil {
+	e.deviceNames("new")
+	if len(e.devNames) != 2 || e.devNames["gone"] != nil {
 		t.Errorf("%v", e.devNames)
 	}
 }

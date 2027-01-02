@@ -344,17 +344,17 @@ func (e *Engine) deviceNames(device string) *names {
 	defer e.devMu.Unlock()
 	n, now := e.devNames[device], time.Now()
 	if n == nil {
-		// In gateway mode a device without a name goes by its address, and
-		// devices take new ones all the time: those of the past go. Not one that
-		// was asked for just now: what a lookup found may be on its way into it.
-		if now.Sub(e.devSwept) >= tidyEvery {
-			e.devSwept = now
-			maps.DeleteFunc(e.devNames, func(_ string, n *names) bool { return now.Sub(n.given) >= tidyEvery && n.empty() })
-		}
 		n = newNames(deviceNamesMax)
 		e.devNames[device] = n
 	}
 	n.given = now
+	if now.Sub(e.devSwept) >= tidyEvery {
+		// In gateway mode a device without a name goes by its address, and
+		// devices take new ones all the time: those of the past go. Not one that
+		// was asked for just now: what a lookup found may be on its way into it.
+		e.devSwept = now
+		maps.DeleteFunc(e.devNames, func(_ string, n *names) bool { return now.Sub(n.given) >= tidyEvery && n.empty() })
+	}
 	return n
 }
 
