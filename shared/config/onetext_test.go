@@ -150,6 +150,8 @@ func TestTabMark(t *testing.T) {
 		{"var v = false\na.example\n@place mitm {\n  c.example and $v -> drop\n}", "var v = true\na.example\n@place mitm {\n  c.example and $v -> drop\n}", false},
 		{"var v = false\na.example\n@place mitm {\n  c.example and $v -> drop\n}", "var v = false\na.example\na.example -> set($v, true)\n@place mitm {\n  c.example and $v -> drop\n}", false},
 		{"@place policy {\n  a.example\n}\n@place mitm {\n  local var v = \"x\"\n  c.example -> replace(\"a\", \"$v\")\n}", "@place policy {\n  a.example\n}\n@place mitm {\n  local var v = \"y\"\n  c.example -> replace(\"a\", \"$v\")\n}", false},
+		{"var home = \"off\"\nvar other = \"off\"\na.example -> set($other, $home)\nbank.example and $other == \"on\" -> route\n@place mitm {\n  ** -> record\n}", "var home = \"on\"\nvar other = \"off\"\na.example -> set($other, $home)\nbank.example and $other == \"on\" -> route\n@place mitm {\n  ** -> record\n}", false},
+		{"var home = \"off\"\nvar other = \"off\"\na.example -> set($other, $home)\nbank.example and $other == \"on\" -> route\n@place mitm {\n  c.example -> record\n}", "var home = \"on\"\nvar other = \"off\"\na.example -> set($other, $home)\nbank.example and $other == \"on\" -> route\n@place mitm {\n  c.example -> record\n}", true},
 		{"a.example\n@place mitm {\n  a.example/ads -> drop\n}", "a.example\nb.example\n@place mitm {\n  a.example/ads -> drop\n}", true},
 		{"a.example\n@place mitm {\n  ** -> record\n}", "a.example\nb.example\n@place mitm {\n  ** -> record\n}", false},
 		{"a.example\n@place mitm {\n  cdn-?.example\n}", "bank.example\n@place mitm {\n  cdn-?.example\n}", false},
@@ -201,7 +203,8 @@ func TestTabMark(t *testing.T) {
 			t.Errorf("%d\n%s->\n%ssame %v", x.version, x.was, x.now, got)
 		}
 	}
-	// What Upgrade makes of a whole policy asks for nothing, also with variables.
+	// What Upgrade makes of these asks for nothing. (Of some other policies it does: where
+	// it says in more words who wins among the rules for connections.)
 	for _, x := range [][2]string{
 		{"@rules 2\na.example", "@rules 2\n" + two},
 		{"@rules 2\na.example", "@rules 2\n" + two + "c.example/ads -> drop\nc.example -> record\n"},

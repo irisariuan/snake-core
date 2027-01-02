@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -125,20 +126,26 @@ func (c *Config) tabMark(p Policy, texts []string) string {
 	if wide {
 		fmt.Fprintln(h, c.Traffic(p))
 	}
-	if vars { // with the values that they begin with
-		for _, t := range texts {
-			for _, n := range hiss.Definitions(t) {
-				if n.Kind == "var" {
-					fmt.Fprintf(h, "%q\n", n.Line)
-				}
-			}
-		}
+	if vars {
+		writeVars(h, texts)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
+// writeVars writes the values that variables begin with.
+func writeVars(h io.Writer, texts []string) {
+	for _, t := range texts {
+		for _, n := range hiss.Definitions(t) {
+			if n.Kind == "var" {
+				fmt.Fprintf(h, "%q\n", n.Line)
+			}
+		}
+	}
+}
+
 // hasVars: the rules may have something to do with a variable. A policy can have some that
-// only its rules for connections are about.
+// only its rules for connections are about. It looks for the name anywhere in a rule, so
+// that it never misses one; with a short name it can be wrong the other way.
 func hasVars(s *hiss.Set) bool {
 	for n := range s.Vars {
 		n, _, _ = strings.Cut(n, "\x00") // a local one has its block behind it
@@ -249,14 +256,27 @@ func (c *Config) TakesNothing(p Policy) bool {
 	return p.TakesNothing()
 }
 
+// sets finds lines that give a variable a value.
+var sets = regexp.MustCompile(`\bset\s*\(`)
+
 // Traffic is the same for policies in Hiss that are for the same connections.
 func (c *Config) Traffic(p Policy) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%v %v %q %q\n", p.AllTraffic, p.AllTrafficRules, p.Apps, p.ExcludeApps)
 	set, texts, err := c.hissSet(p)
-	if err == nil && len(set.Vars) > 0 { // what they are goes by the order of the lines
-		d, errs := ruleset.CompileHissAll(upgraded(h, texts, hiss.Connections), nil)
-		set, err = d.Set(), errors.Join(errs...)
+	if err == nil && len(set.Vars) > 0 {
+		writeVars(h, texts)
+		// What they are later goes by the order of the lines that set them. Only those
+		// texts are upgraded, as that takes long for a large one.
+		if slices.ContainsFunc(texts, func(t string) bool { return !IsNewer(t) && sets.MatchString(t) }) {
+			for i, t := range texts {
+				if sets.MatchString(t) {
+					texts[i] = upgraded(h, []string{t}, hiss.Connections)[0]
+				}
+			}
+			d, errs := ruleset.CompileHissAll(texts, nil)
+			set, err = d.Set(), errors.Join(errs...)
+		}
 	}
 	if err != nil {
 		fmt.Fprintf(h, "%q", texts)
