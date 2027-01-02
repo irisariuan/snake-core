@@ -24,6 +24,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/inspect"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/parsed"
+	"github.com/irisariuan/snake-core/shared/policysync"
 	"github.com/irisariuan/snake-hiss/content"
 	"github.com/irisariuan/snake-hiss/sitelist"
 )
@@ -433,6 +434,17 @@ func policyBefore(was *config.Config, p config.Policy) config.Policy {
 		}
 	}
 	return config.Policy{}
+}
+
+// settleMITM has the core decide about the MITM rules in version 2.1 that an app of this
+// device says wait (policysync.Settle). An app that says itself what goes on meanwhile,
+// other than it was, knows better.
+func settleMITM(was, now *config.Config) {
+	for i, p := range now.Policies {
+		if w := policyBefore(was, p); w.ID != 0 && p.MITMHeld && (p.MITMAgreed == nil || w.MITMHeld && config.SameAgreed(p.MITMAgreed, w.MITMAgreed)) {
+			now.Policies[i] = policysync.Settle(now, p, was, w)
+		}
+	}
 }
 
 // keepMITM puts back what settings sent as body lack because the app does not

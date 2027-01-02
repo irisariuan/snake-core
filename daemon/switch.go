@@ -327,6 +327,7 @@ func (s *Switch) saveStopped(body []byte, cfg *config.Config, rev string, synced
 		keepExtensions(body, was, cfg)
 		cfg.KeepExits(was)
 		cfg.KeepOnlyHere(was)
+		settleMITM(was, cfg)
 	} else {
 		was = config.Default()
 	}

@@ -224,6 +224,9 @@ func handler(d api) http.Handler {
 		keepExtensions(body, d.Config(), cfg)
 		cfg.KeepExits(d.Config())
 		cfg.KeepOnlyHere(d.Config())
+		if !control.FromController(r) {
+			settleMITM(d.Config(), cfg)
+		}
 		if err := rules.CheckSize(cfg); err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return

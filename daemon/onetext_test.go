@@ -142,3 +142,60 @@ func TestListWithRedirectAndMITM(t *testing.T) {
 		t.Errorf("in use %q, not %q; waits %v", use, mine, held)
 	}
 }
+
+// An app does not read the rules, so it has too much wait. What the person agreed to
+// already does not, and the rest waits with what was in use before.
+func TestAppHasMITMRulesWait(t *testing.T) {
+	const text = "@rules 2.1\na.example" + mitmBlock
+	settings := func(change func(c *config.Config, p *config.Policy)) *config.Config {
+		c := config.Default()
+		c.RuleLists = []config.RuleList{{Name: "L", Domains: inLines("@rules 2.1\nb.example\n@place mitm {\n  c.example\n}")}}
+		c.Policies = []config.Policy{{ID: 1, UID: "u", Name: "p", Enabled: true, Action: config.ActionDirect, Domains: inLines(text)}}
+		if change != nil {
+			change(c, &c.Policies[0])
+		}
+		return c
+	}
+	other := strings.Replace(text, "bank", "other", 1)
+	waiting := func(c *config.Config, p *config.Policy) {
+		a, _ := c.Agree(*p)
+		p.Domains, p.MITMHeld, p.MITMAgreed = inLines(other), true, &a
+	}
+	for _, x := range []struct {
+		name     string
+		was, now func(c *config.Config, p *config.Policy)
+		waits    bool
+		uses     string
+	}{
+		{"a comment", nil, func(_ *config.Config, p *config.Policy) { p.Domains = inLines(text + "\n# mine") }, false, "bank.example"},
+		{"from version 2", func(_ *config.Config, p *config.Policy) {
+			p.Domains, p.MITM = inLines("@rules 2\na.example"), inLines("@rules 2\nbank.example")
+		}, nil, false, "bank.example"},
+		{"another rule", nil, func(_ *config.Config, p *config.Policy) { p.Domains = inLines(other) }, true, "bank.example"},
+		{"a list with some", nil, func(_ *config.Config, p *config.Policy) { p.Lists = []string{"L"} }, true, "bank.example"},
+		{"the first ones", func(_ *config.Config, p *config.Policy) { p.Domains = inLines("@rules 2.1\na.example") }, nil, true, ""},
+		{"still waits", waiting, func(_ *config.Config, p *config.Policy) { p.Domains = inLines(other + "\n# mine") }, true, "bank.example"},
+		{"still waits, sent back", waiting, waiting, true, "bank.example"},
+		{"back to what was", waiting, nil, false, "bank.example"},
+		{"nothing meanwhile", nil, func(_ *config.Config, p *config.Policy) {
+			p.Domains, p.MITMAgreed = inLines(other), &config.MITMAgreed{}
+		}, true, ""},
+		{"a new policy", func(_ *config.Config, p *config.Policy) { p.ID = 2 }, nil, true, ""},
+	} {
+		was, now := settings(x.was), settings(x.now)
+		now.Policies[0].MITMHeld = true
+		settleMITM(was, now)
+		if err := now.Validate(); err != nil {
+			t.Errorf("%s: %v", x.name, err)
+			continue
+		}
+		if use, held := inUse(t, now, "p"); held != x.waits || x.uses == "" && use != "" || !strings.Contains(use, x.uses) || strings.Contains(use, "other") || strings.Contains(use, "c.example") {
+			t.Errorf("%s: waits %v, in use %q", x.name, held, use)
+		}
+	}
+	// Nothing waits that the app did not say waits.
+	was, now := settings(nil), settings(func(_ *config.Config, p *config.Policy) { p.Domains = inLines(other) })
+	if settleMITM(was, now); now.Policies[0].MITMHeld {
+		t.Error("the person's own change waits")
+	}
+}

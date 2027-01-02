@@ -192,6 +192,21 @@ func goingOn(c *config.Config, p config.Policy, was *config.Config, old *config.
 	return p
 }
 
+// Settle is a policy whose MITM rules an app keeps waiting, as far as the app cannot know
+// better: it does not read the rules. p is of the settings c, and was old in the settings
+// was. Where they are what the person agreed to already, they wait no more; else the
+// policy goes on with what it used. Only for one with rules in version 2.1.
+func Settle(c *config.Config, p config.Policy, was *config.Config, old config.Policy) config.Policy {
+	if !p.MITMHeld || p.From != nil || c.TabMark(p) == "" {
+		return p
+	}
+	if !needsYes(c, p, was, &old) {
+		useMITM(&p)
+		return p
+	}
+	return goingOn(c, p, was, &old)
+}
+
 // undecided: the list l came with other lines while a version waited in was, or
 // with the version that was turned down there. Accepting all that comes in is
 // no yes to these.
