@@ -390,6 +390,9 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 				p.Domains, p.Lists = []string{"@rules 2"}, nil
 			}
 			if pol.rules, bad = compileHiss(c, p, asn); bad != "" {
+				if p.AllTraffic && !p.AllTrafficRules {
+					bad += " (with All Traffic the rules also say for which apps that is)"
+				}
 				e.Unsupported = append(e.Unsupported, p.Name+": its rules have a mistake, so it blocks all that it is for: "+bad)
 			} else if pol.known = config.HissApps(pol.rules.Set()); p.AllTraffic && config.IsNewer22(strings.Join(p.Domains, "\n")) {
 				pol.rules = pol.rules.AllTraffic(p.AllTrafficRules)

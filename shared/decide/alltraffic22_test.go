@@ -33,6 +33,8 @@ func TestAllTrafficByLines(t *testing.T) {
 		{`app("Slack") and b.example`, true, true, "---- ----"},
 		{`app("Slack")\na.example -> drop`, true, false, "xxxx llll"},
 		{`app("Slack")\na.example -> drop`, false, false, "t--- l-l-"},
+		{`@place app {\napp("Slack") and b.example -> redirect(c.example)\n}`, true, true, "---- ----"},
+		{`app("Slack") and b.example -> redirect(c.example)`, false, false, "---- ----"},
 		{`device("tv")`, true, false, "---t ---l"},
 	} {
 		config.NoApps = x.none
