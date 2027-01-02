@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -18,8 +19,20 @@ import (
 //	}
 //
 // Policy.Lists has the same names then, for all that asks which lists a policy has: it is
-// made from the text whenever settings are checked, so what stands there besides is not
-// looked at.
+// made from the text whenever settings are read or checked, so what stands there besides is
+// not looked at.
+
+// UnmarshalJSON makes Lists from the text.
+func (p *Policy) UnmarshalJSON(data []byte) error {
+	type plain Policy
+	if err := json.Unmarshal(data, (*plain)(p)); err != nil {
+		return err
+	}
+	if names, ok := UsedLists(p.Domains); ok {
+		p.Lists = names
+	}
+	return nil
+}
 
 // IsNewer22: the text is in Hiss, in version 2.2 or a later one.
 func IsNewer22(text string) bool {

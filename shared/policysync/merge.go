@@ -418,8 +418,8 @@ func (m *merger) item(base, mine, theirs Fields) mergedItem {
 		return slices.ContainsFunc(parts, func(k string) bool { return !same(x[k], b[k]) && !same(x[k], y[k]) })
 	}
 	// Nor do the rules of one version fit what the other device added in the
-	// other one, such as an address or a MITM rule.
-	if rules := slices.Concat(takes, opens); n.inHiss() != t.inHiss() && apart(rules, n, t) && apart(rules, t, n) {
+	// other one, such as an address, a MITM rule or a rule list.
+	if rules := slices.Concat(takes, opens); n.form() != t.form() && apart(rules, n, t) && apart(rules, t, n) {
 		for _, k := range rules {
 			put(k, t[k], n[k])
 		}

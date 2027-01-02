@@ -312,10 +312,11 @@ func (c *Config) Agree(p Policy) (a MITMAgreed, ok bool) {
 		a.Lines = p.MITM
 	} else if texts, err := c.HissTexts(p); err == nil {
 		a.Lines, a.Texts, a.Lists, a.Unused = p.MITM, texts.All, texts.Lists, p.AllTraffic && !p.AllTrafficRules
+		if !IsNewer22(texts.All[0]) {
+			a.Lists = nil // an app from before would lose them
+		}
 		if !a.stars() {
 			a.Texts, a.Lists = slices.DeleteFunc(texts.All, func(t string) bool { return !opensIn(t) }), nil // the others can be long
-		} else if !slices.ContainsFunc(a.Lists, func(l []string) bool { return len(l) > 0 }) {
-			a.Lists = nil
 		}
 	}
 	return a, true

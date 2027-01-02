@@ -493,7 +493,7 @@ func TestLocked(t *testing.T) {
 		t.Error(err, a.View().Needs)
 	}
 	i, _ = h.store.Info()
-	if _, err := h.store.Put(i.Tag, json.RawMessage(strings.Replace(bad, "9", "12", 1)), synchome.Device{Name: "x", Pin: "x"}, synchome.AsDevice); err != nil {
+	if _, err := h.store.Put(i.Tag, json.RawMessage(strings.Replace(bad, "9", "13", 1)), synchome.Device{Name: "x", Pin: "x"}, synchome.AsDevice); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.Anew(t.Context()); !errors.Is(err, policysync.ErrNewer) || a.View().Needs != NeedsUpdate {

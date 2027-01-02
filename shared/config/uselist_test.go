@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -61,6 +62,16 @@ func TestUseList(t *testing.T) {
 	c.Policies[0].Domains[3] = `use list "four"`
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), `"four"`) {
 		t.Error(err)
+	}
+	// What an app sends beside the text counts neither before it is checked.
+	var sent Policy
+	if err := json.Unmarshal([]byte(`{"domains":["@rules 2.2","use list \"M\""],"lists":["N"]}`), &sent); err != nil || !slices.Equal(sent.Lists, []string{"M"}) {
+		t.Error(sent, err)
+	}
+	// An app from before does not know the names that go with the texts.
+	old := inHiss(Policy{Lists: []string{"one"}, Domains: []string{"@rules 2.1", "a.example", "@place mitm {", "* -> record", "}"}}, c.RuleLists[0])
+	if a, ok := old.Agree(old.Policies[0]); !ok || len(a.Texts) != 2 || a.Lists != nil {
+		t.Error(a)
 	}
 	if err := CheckList(RuleList{Domains: []string{"@rules 2.2", `use list "a"`}}); err == nil {
 		t.Error("a list in a list")
