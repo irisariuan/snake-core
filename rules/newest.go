@@ -3,6 +3,7 @@ package rules
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/extension/ask"
 	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/convert"
+	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
 // ToUpgrade is a policy as its page has it, in any version before 2.2.
@@ -20,6 +22,8 @@ type ToUpgrade struct {
 	ExcludeApps []string `json:"exclude_apps"`
 	Lists       []string `json:"lists"` // names
 	AllTraffic  bool     `json:"all_traffic"`
+	// AllTrafficRules: its rules are used too then.
+	AllTrafficRules bool `json:"all_traffic_rules"`
 }
 
 // ToNewest writes all that a policy is for as one text in version 2.2 with the same meaning:
@@ -39,7 +43,9 @@ func ToNewest(c *config.Config, q ToUpgrade) (Upgraded, error) {
 	if config.IsNewer22(text) {
 		return out, errors.New("these rules are in the newest version already")
 	}
+	routed := false // it had a rule that takes something
 	if old(text) {
+		routed = routes(strings.Split(text, "\n"))
 		got, err := toHiss(ToConvert{Apps: apps, Text: text, AllTraffic: q.AllTraffic, Lists: len(q.Lists) > 0}, true)
 		if err != nil {
 			return out, err
@@ -69,7 +75,17 @@ func ToNewest(c *config.Config, q ToUpgrade) (Upgraded, error) {
 	case !blank(tab):
 		return out, errors.New("its rules and its MITM tab are in different versions: make one text of them first")
 	}
-	box := convert.Box{Apps: apps, ExcludeApps: q.ExcludeApps, Lists: q.Lists, All: q.AllTraffic}
+	if q.AllTraffic && !q.AllTrafficRules {
+		s, errs := config.CompileText(text, ask.Names(c.Extensions))
+		if len(errs) > 0 {
+			return out, errs[0]
+		}
+		if _, all := s.Set().AllTraffic(false, "app", "device", "group"); all.Key() != "" {
+			note("", "its rules are not used now, but from version 2.2 on a line that names an app or a device also says for whom All Traffic is: take these lines out first", true)
+		}
+	}
+	box := convert.Box{Apps: apps, ExcludeApps: q.ExcludeApps, Lists: q.Lists, ListsRoute: routed, All: q.AllTraffic}
+	named := false // rules name apps themselves
 	if len(q.Lists) > 0 {
 		for _, n := range q.Lists {
 			if _, ok := c.List(n); !ok {
@@ -85,9 +101,16 @@ func ToNewest(c *config.Config, q ToUpgrade) (Upgraded, error) {
 			if len(errs) > 0 {
 				return out, fmt.Errorf("the rule list %q has a mistake: %w", strings.Join(texts.Lists[i+1], ", "), errs[0])
 			}
+			named = named || len(config.HissApps(s.Set())) > 0
 			box.ListsRoute = box.ListsRoute || slices.ContainsFunc(s.Set().Rules, func(r *hiss.Rule) bool { return r.Does("route") != nil || r.Does("redirect") != nil })
 			box.ListsLookup = box.ListsLookup || slices.ContainsFunc(s.Set().Rules, func(r *hiss.Rule) bool { return r.Trigger == "lookup" })
 		}
+	}
+	if s, errs := config.CompileText(text, ask.Names(c.Extensions)); len(errs) == 0 {
+		named = named || len(config.HissApps(s.Set())) > 0
+	}
+	if named && len(apps)+len(q.ExcludeApps) > 0 {
+		note("", "leak protection is for the apps and devices that the rules take then, no longer for all that were chosen beside them", false)
 	}
 	up := convert.Apps(text, box)
 	for _, n := range up.Notes {
@@ -95,4 +118,18 @@ func ToNewest(c *config.Config, q ToUpgrade) (Upgraded, error) {
 	}
 	out.Text = up.Text
 	return out, nil
+}
+
+// routes: one of these lines in version 1 takes sites or addresses, also if another one
+// always comes before it. Without one a policy takes all that its apps do.
+func routes(lines []string) bool {
+	for i, l := range lines {
+		lines[i] = strings.TrimSpace(l)
+		_, notIP := netip.ParseAddr(lines[i])
+		_, notNet := netip.ParsePrefix(lines[i])
+		if notIP == nil || notNet == nil || strings.HasPrefix(strings.ToLower(lines[i]), "asn:") {
+			return true
+		}
+	}
+	return ruleset.Compile("", lines, nil, nil, nil).Routes()
 }

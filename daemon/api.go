@@ -43,7 +43,7 @@ import (
 //	POST /v1/snakey/pair/join  {"where":"address or snakey-pair:…","name":"this device","colors":true} -> {"id","enter":true}, or with an older server {"id","icons":[{"n","name"}]} to compare
 //	POST /v1/snakey/pair/join/{id}/answer  {"entered":[5 of {"n","color"}]} the server shows, {"match":true} after comparing, or {} to stop -> {"conf","pin","mamba_key","listed"} or {"error"}
 //	GET  /v1/records   the newest decided connections
-//	POST /v1/rules/newest {"text", "tab", "apps", "exclude_apps", "lists", "all_traffic"} -> {"text", "notes", "lost"}
+//	POST /v1/rules/newest {"text", "tab", "apps", "exclude_apps", "lists", "all_traffic", "all_traffic_rules"} -> {"text", "notes", "lost"}
 //	POST /v1/rules/blocks {"policy"} -> []config.Block, {} -> those of all policies (mitm.go)
 //	POST /v1/rules/check {"text","mode","cursor"} -> parts, problems, suggestions (package rules)
 //	POST /v1/colours {"text","type":"text/javascript"} -> {"format","parts"} (package shared/paint)
