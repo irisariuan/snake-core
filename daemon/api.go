@@ -43,6 +43,7 @@ import (
 //	POST /v1/snakey/pair/join  {"where":"address or snakey-pair:…","name":"this device","colors":true} -> {"id","enter":true}, or with an older server {"id","icons":[{"n","name"}]} to compare
 //	POST /v1/snakey/pair/join/{id}/answer  {"entered":[5 of {"n","color"}]} the server shows, {"match":true} after comparing, or {} to stop -> {"conf","pin","mamba_key","listed"} or {"error"}
 //	GET  /v1/records   the newest decided connections
+//	POST /v1/rules/newest {"text", "tab", "apps", "exclude_apps", "lists", "all_traffic"} -> {"text", "notes", "lost"}
 //	POST /v1/rules/blocks {"policy"} -> []config.Block, {} -> those of all policies (mitm.go)
 //	POST /v1/rules/check {"text","mode","cursor"} -> parts, problems, suggestions (package rules)
 //	POST /v1/colours {"text","type":"text/javascript"} -> {"format","parts"} (package shared/paint)
@@ -437,6 +438,21 @@ func handler(d api) http.Handler {
 			return
 		}
 		got, err := rules.Upgrade(q.Text, q.Tab)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, got)
+	})
+	// A whole policy of an older version as one text in version 2.2, for the person to look
+	// at (rules.ToUpgrade). Nothing is saved.
+	mux.HandleFunc("POST /v1/rules/newest", func(w http.ResponseWriter, r *http.Request) {
+		var q rules.ToUpgrade
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, configMax)).Decode(&q); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		got, err := rules.ToNewest(d.Config(), q)
 		if err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
