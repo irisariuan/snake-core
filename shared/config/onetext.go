@@ -301,7 +301,8 @@ func (c *Config) Traffic(p Policy) string {
 }
 
 // Agree is what a policy with these MITM rules goes on with while others wait, if some are
-// in version 2.1: all of its texts, as the names in one and "*" need the others.
+// in version 2.1: its texts with such rules, and all of them if one has "*", which is what
+// the others name.
 func (c *Config) Agree(p Policy) (a MITMAgreed, ok bool) {
 	mark := c.TabMark(p)
 	if mark == "" {
@@ -312,6 +313,9 @@ func (c *Config) Agree(p Policy) (a MITMAgreed, ok bool) {
 		a.Lines = p.MITM
 	} else if texts, err := c.HissTexts(p); err == nil {
 		a.Lines, a.Texts, a.Unused = p.MITM, texts, p.AllTraffic && !p.AllTrafficRules
+		if tab := a.texts(); !slices.ContainsFunc(tab, func(t string) bool { return strings.Contains(t, "*") }) {
+			a.Texts = slices.DeleteFunc(texts, func(t string) bool { return !opensIn(t) }) // the others can be long
+		}
 	}
 	return a, true
 }
@@ -365,21 +369,105 @@ func (c *Config) TabError(p Policy) error {
 // HoldTab has the MITM rules of p wait for the person's yes if they are in version 2.1 and
 // not those that it had as old, in the settings was, which go on meanwhile.
 func (c *Config) HoldTab(p *Policy, was *Config, old Policy) {
-	if p.MITMHeld || c.TabMark(*p) == "" || c.SameTab(*p, was, old) {
+	if p.MITMHeld {
+		c.narrow(p, was, old)
+		return
+	}
+	if c.TabMark(*p) == "" || c.SameTab(*p, was, old) {
 		return
 	}
 	p.MITMHeld, p.MITMAgreed = true, nil
-	if old.MITMHeld || !was.HasTab(old) {
+	if old.MITMHeld {
 		return
 	}
-	a, ok := was.Agree(old)
+	p.MITMAgreed = was.inUse(old)
+	if p.MITMAgreed != nil && c.Traffic(*p) != was.Traffic(old) {
+		p.MITMAgreed = c.forOthers(*p, *p.MITMAgreed)
+	}
+}
+
+// HoldAsked is for a policy that an app has wait for the person's yes (MITMHeld) without
+// saying what goes on meanwhile: what it had as old, in the settings was, or went on with
+// then (MITMAgreed of both). Where its MITM rules, which are in version 2.1, are those that
+// the person agreed to before, there is nothing to wait for.
+func (c *Config) HoldAsked(p *Policy, was *Config, old Policy) {
+	if !p.MITMHeld {
+		return
+	}
+	same := c.sameRules(*p, was, old)
+	if same && old.MITMHeld && SameContent(p.Content, old.Content) && p.MITMAuto == old.MITMAuto {
+		return // nothing is new, and that waited already
+	}
+	mark := c.TabMark(*p)
+	if mark == "" {
+		if old.MITMHeld {
+			c.narrow(p, was, old)
+		}
+		return
+	}
+	var a *MITMAgreed
+	if old.MITMHeld {
+		a = old.MITMAgreed
+	} else {
+		a = was.inUse(old)
+	}
+	if a != nil && !same && c.Traffic(*p) != was.Traffic(old) {
+		a = c.forOthers(*p, *a)
+	}
+	p.MITMAgreed = a
+	if a == nil || !SameContent(p.Content, a.Content) || p.MITMAuto && !a.Auto {
+		return
+	}
+	if a.Mark != mark && (a.Mark != "" || old.MITMHeld || !c.SameTab(*p, was, old)) {
+		return
+	}
+	led := a.redirects()
+	if !slices.ContainsFunc(c.Redirects(*p), func(r string) bool { return !led[r] }) {
+		p.MITMHeld, p.MITMAgreed = false, nil
+	}
+}
+
+// narrow is for a policy that waited already as old, in the settings was: what goes on may
+// open no more than it did then.
+func (c *Config) narrow(p *Policy, was *Config, old Policy) {
+	if a := p.MITMAgreed; a != nil && len(a.Texts) > 0 && !c.sameRules(*p, was, old) && c.Traffic(*p) != was.Traffic(old) {
+		p.MITMAgreed = c.forOthers(*p, *a)
+	}
+}
+
+// sameRules: both have the same rules, letter for letter, also in their rule lists.
+func (c *Config) sameRules(p Policy, was *Config, old Policy) bool {
+	return p.AllTraffic == old.AllTraffic && p.AllTrafficRules == old.AllTrafficRules && (p.From == nil) == (old.From == nil) &&
+		slices.Equal(p.Apps, old.Apps) && slices.Equal(p.ExcludeApps, old.ExcludeApps) && slices.Equal(p.Domains, old.Domains) &&
+		slices.Equal(p.ASNs, old.ASNs) && slices.Equal(p.CIDRs, old.CIDRs) && slices.Equal(p.MITM, old.MITM) && slices.Equal(p.Lists, old.Lists) &&
+		!slices.ContainsFunc(p.Lists, func(n string) bool {
+			a, ok := c.List(n)
+			b, had := was.List(n)
+			return ok != had || !slices.Equal(a.Domains, b.Domains) || !slices.Equal(a.ASNs, b.ASNs) || !slices.Equal(a.CIDRs, b.CIDRs)
+		})
+}
+
+// inUse is Agree for a policy of which nothing waits, in either version; nil: it has no
+// MITM rules.
+func (c *Config) inUse(p Policy) *MITMAgreed {
+	if !c.HasTab(p) {
+		return nil
+	}
+	a, ok := c.Agree(p)
 	if !ok {
-		a = MITMAgreed{Lines: old.MITM, Content: old.Content, Auto: old.MITMAuto, Redirects: was.Redirects(old)}
+		a = MITMAgreed{Lines: p.MITM, Content: p.Content, Auto: p.MITMAuto, Redirects: c.Redirects(p)}
 	}
-	if c.Traffic(*p) != was.Traffic(old) && (len(a.Texts) == 0 || a.AnySite()) {
-		return // for other connections they would open other sites
+	return &a
+}
+
+// forOthers is what is left of a for the policy p, which is for other connections than when
+// that was agreed to; nil: nothing.
+func (c *Config) forOthers(p Policy, a MITMAgreed) *MITMAgreed {
+	if len(a.Texts) == 0 || a.AnySite() || c.TakesNothing(p) {
+		return nil // they would open other sites
 	}
-	p.MITMAgreed = &a
+	a.Content = nil // that would change those too
+	return &a
 }
 
 // JoinTab makes one text of a policy in version 2.1 that was a router's and has a MITM tab
