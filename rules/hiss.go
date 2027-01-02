@@ -390,10 +390,19 @@ func Convert(q ToConvert) (Converted, error) {
 	return out, nil
 }
 
-// appLine is an app of a policy as a line of rules.
+// appLine is an app of a policy as a line of rules. A name and a path say so there, as
+// [tag=x]:curl.exe would be a site for the app x.
 func appLine(a string) string {
-	if a = strings.TrimSpace(a); strings.HasPrefix(a, "[") {
-		return "app" + a
+	a = strings.TrimSpace(a)
+	opts := ""
+	if n := config.OptionsEnd(a); n > 0 {
+		opts, a = a[:n-1], strings.TrimSpace(a[n:])
 	}
-	return "app:" + a
+	if r, err := config.ParseApp(a); err == nil && !r.Children {
+		word := map[string]string{config.AppName: "name:", config.AppPath: "path:"}[r.Kind]
+		if !strings.HasPrefix(strings.ToLower(a), word) {
+			a = word + a
+		}
+	}
+	return "app" + opts + ":" + a
 }
