@@ -41,6 +41,9 @@ func (c *Config) Blocks(p Policy) []Block {
 		return nil
 	}
 	at := hiss.Blocks(text)
+	if len(at) == 0 && hiss.Placed(text) == nil {
+		return nil
+	}
 	set, tab, errs := hiss.CompileBoth(text)
 	if len(errs) > 0 {
 		return nil
@@ -56,8 +59,9 @@ func (c *Config) Blocks(p Policy) []Block {
 		at = []hiss.BlockOf{{Word: word, End: len(strings.TrimRight(text, "\n"))}}
 	}
 	line := func(pos int) int { return 1 + strings.Count(text[:min(pos, len(text))], "\n") }
-	// Whether the policy takes something that is not from an app.
-	takes := p.AllTraffic && !apps || len(p.Lists) > 0 || slices.ContainsFunc(set.Rules, func(r *hiss.Rule) bool { return !r.Apps && takesSome(r) })
+	lost := slices.ContainsFunc(set.Rules, func(r *hiss.Rule) bool { return r.Apps && takesSome(r) })
+	// Whether the policy takes something without knowing the app.
+	takes := p.AllTraffic && allWithoutApps(set) || len(p.Lists) > 0 || slices.ContainsFunc(set.Rules, func(r *hiss.Rule) bool { return !r.Apps && takesSome(r) })
 	var out []Block
 	for _, b := range at {
 		x := Block{Place: b.Word, From: line(b.Pos), To: line(max(b.End-1, 0)), State: BlockOn}
@@ -69,10 +73,31 @@ func (c *Config) Blocks(p Policy) []Block {
 			x.State = BlockHeld
 		case !c.MITM.On:
 			x.State = BlockMITM
-		case NoApps && apps && !takes:
+		case NoApps && lost && !takes:
 			x.State = BlockEmpty
 		}
 		out = append(out, x)
+	}
+	return out
+}
+
+// allWithoutApps: with All Traffic the policy takes somebody's where no app is known.
+func allWithoutApps(set *hiss.Set) bool {
+	_, all := set.AllTraffic(true, "app", "device", "group")
+	is, _ := all.Of(func(fact string, _ map[string]*hiss.Node) (hiss.Value, bool) { return hiss.Yes(false), fact == "app" })
+	return is != hiss.No
+}
+
+// appsOf are the apps that a condition asks for, without those behind a "not".
+func appsOf(n *hiss.Node, not bool) (out []string) {
+	if n == nil || n.Op == hiss.OpFact {
+		if n != nil && !not && n.Text == "app" && len(n.Args) > 0 {
+			out = append(out, n.Args[0].Value.Value().Text)
+		}
+		return out
+	}
+	for _, k := range n.Kids {
+		out = append(out, appsOf(k, not != (n.Op == hiss.OpNot))...)
 	}
 	return out
 }
@@ -96,12 +121,7 @@ func lossOf(set *hiss.Set, b hiss.BlockOf) (out []BlockLoss) {
 		if !r.Apps || r.Pos < b.Pos || r.Pos >= b.End {
 			continue
 		}
-		var apps []string
-		(&hiss.Set{Rules: []*hiss.Rule{{Target: r.Target}}}).Walk(func(n *hiss.Node) {
-			if n.Op == hiss.OpFact && n.Text == "app" && len(n.Args) > 0 {
-				apps = append(apps, n.Args[0].Value.Value().Text)
-			}
-		})
+		apps := appsOf(r.Target, false)
 		if r.Out {
 			add("exclude", apps...)
 			continue
@@ -114,7 +134,7 @@ func lossOf(set *hiss.Set, b hiss.BlockOf) (out []BlockLoss) {
 		}
 		for _, do := range r.Do {
 			if do.Name == "set" {
-				add("set", do.Arg("var").Text)
+				add("set", hiss.Shown(do.Arg("var").Text))
 			}
 		}
 	}
