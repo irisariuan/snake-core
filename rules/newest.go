@@ -109,8 +109,8 @@ func ToNewest(c *config.Config, q ToUpgrade) (Upgraded, error) {
 	if s, errs := config.CompileText(text, ask.Names(c.Extensions)); len(errs) == 0 {
 		named = named || len(config.HissApps(s.Set())) > 0
 	}
-	if named && len(apps)+len(q.ExcludeApps) > 0 {
-		note("", "leak protection is for the apps and devices that the rules take then, no longer for all that were chosen beside them", false)
+	if named && (q.AllTraffic || len(apps)+len(q.ExcludeApps) > 0) {
+		note("", "leak protection is for the apps and devices that the rules take then, no longer for all that the policy was for", false)
 	}
 	up := convert.Apps(text, box)
 	for _, n := range up.Notes {

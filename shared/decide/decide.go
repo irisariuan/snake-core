@@ -216,7 +216,7 @@ type policy struct {
 	// known are the apps that rules in Hiss name, by config.AppKey, and e tells
 	// the names of the networks.
 	known map[string][]config.AppRule
-	left  *ruleset.Rules // see leftOut
+	left  *hiss.All // see leftOut
 	e     *Engine
 }
 
@@ -398,7 +398,7 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 			} else if pol.known = config.HissApps(pol.rules.Set()); p.AllTraffic && config.IsNewer22(strings.Join(p.Domains, "\n")) {
 				pol.rules = pol.rules.AllTraffic(p.AllTrafficRules)
 			} else if len(pol.known) > 0 && config.IsNewer22(strings.Join(p.Domains, "\n")) {
-				pol.left = leftOut(pol.rules)
+				pol.left = leftOut(pol.rules.Set())
 			}
 		default:
 			pol.rules = ruleset.Compile("", domains, asns, cidrs, asn)
