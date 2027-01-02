@@ -1,6 +1,7 @@
 package config
 
 import (
+	hiss "github.com/irisariuan/snake-hiss"
 	"slices"
 	"strings"
 	"testing"
@@ -148,6 +149,7 @@ func TestTabMark(t *testing.T) {
 		{"const r = d.example\na.example\n@place mitm {\n  $r -> record\n}", "a.example" + one, false},
 		{"var v = false\na.example\n@place mitm {\n  c.example and $v -> drop\n}", "var v = true\na.example\n@place mitm {\n  c.example and $v -> drop\n}", false},
 		{"var v = false\na.example\n@place mitm {\n  c.example and $v -> drop\n}", "var v = false\na.example\na.example -> set($v, true)\n@place mitm {\n  c.example and $v -> drop\n}", false},
+		{"@place policy {\n  a.example\n}\n@place mitm {\n  local var v = \"x\"\n  c.example -> replace(\"a\", \"$v\")\n}", "@place policy {\n  a.example\n}\n@place mitm {\n  local var v = \"y\"\n  c.example -> replace(\"a\", \"$v\")\n}", false},
 		{"a.example\n@place mitm {\n  a.example/ads -> drop\n}", "a.example\nb.example\n@place mitm {\n  a.example/ads -> drop\n}", true},
 		{"a.example\n@place mitm {\n  ** -> record\n}", "a.example\nb.example\n@place mitm {\n  ** -> record\n}", false},
 		{"a.example\n@place mitm {\n  cdn-?.example\n}", "bank.example\n@place mitm {\n  cdn-?.example\n}", false},
@@ -166,6 +168,52 @@ func TestTabMark(t *testing.T) {
 	c, p := oneText(t, "@rules 2.1\na.example"+one)
 	if !c.SameTab(p, was, old) {
 		t.Error("upgraded")
+	}
+	// The order of lines.
+	const head, two = "@rules 2.1\na.example\n@place mitm {\n", "c.example -> replace(\"a\", \"b\")\nc.example -> replace(\"b\", \"c\")\n"
+	const other = "c.example -> replace(\"b\", \"c\")\nc.example -> replace(\"a\", \"b\")\n"
+	tab := func(version int, lines string) (*Config, Policy) {
+		if version == 2 {
+			c, p := oneText(t, "@rules 2\na.example")
+			p.MITM = strings.Split("@rules 2\n"+lines, "\n")
+			return c, p
+		}
+		return oneText(t, head+lines+"}")
+	}
+	for _, x := range []struct {
+		version  int
+		was, now string
+		same     bool
+	}{
+		{21, two, "sequence {\n" + two + "}\n", false},
+		{21, "sequence {\n" + two + "}\n", two, false},
+		{21, "sequence {\n" + two + "}\n", "sequence {\n" + other + "}\n", false},
+		{21, "sequence {\n" + two + "}\n", "# a word\nsequence {\n\n" + two + "}\n", true},
+		{21, "c.example -> record\n", "sequence {\nc.example -> record\n}\n", true},
+		{21, "sequence {\n" + two + "}\nsequence {\n" + strings.ReplaceAll(two, "c.ex", "d.ex") + "}\n", "sequence {\n" + two + strings.ReplaceAll(two, "c.ex", "d.ex") + "}\n", false},
+		{2, two, two, false},
+		{2, two, "sequence {\n" + two + "}\n", true},
+		{2, "c.example -> record\nd.example -> drop\n", "c.example -> record\nd.example -> drop\n", true},
+	} {
+		was, old := tab(x.version, x.was)
+		c, p := tab(21, x.now)
+		if got := c.SameTab(p, was, old); got != x.same {
+			t.Errorf("%d\n%s->\n%ssame %v", x.version, x.was, x.now, got)
+		}
+	}
+	// What Upgrade makes of a whole policy asks for nothing, also with variables.
+	for _, x := range [][2]string{
+		{"@rules 2\na.example", "@rules 2\n" + two},
+		{"@rules 2\na.example", "@rules 2\n" + two + "c.example/ads -> drop\nc.example -> record\n"},
+		{"@rules 2\nvar v = false\na.example -> set($v, true)\na.example -> set($v, false)", "@rules 2\n** -> record"},
+	} {
+		was, old := oneText(t, x[0])
+		old.MITM = strings.Split(x[1], "\n")
+		up := hiss.Upgrade(x[0], x[1])
+		c, p := oneText(t, up.Text)
+		if !c.SameTab(p, was, old) {
+			t.Errorf("%s\n%s\n->\n%s\nasks", x[0], x[1], up.Text)
+		}
 	}
 	if c, p := oneText(t, "@rules 2.1\na.example"); c.TabMark(p) != "" || c.HasTab(p) {
 		t.Error("no MITM rules")
