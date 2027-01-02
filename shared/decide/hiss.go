@@ -120,7 +120,33 @@ func (p *policy) about(f Flow) (some, names bool) {
 		all, named := p.rules.TakesAll(ruleset.Flow{Facts: p.facts(f)})
 		return some || all != hiss.No, names || named
 	}
+	if p.left != nil {
+		all, _ := p.left.Of(p.facts(f))
+		return some || all != hiss.No, names
+	}
 	return some || len(p.known) == 0, names
+}
+
+// leftOut says whom rules in version 2.2 leave out that name apps or devices only for that:
+// they are for everybody else. nil: they are not such.
+func leftOut(s *hiss.Set) *hiss.All {
+	if !slices.ContainsFunc(s.Rules, func(r *hiss.Rule) bool { return r.Out }) {
+		return nil
+	}
+	others := s.Having(slices.DeleteFunc(slices.Clone(s.Rules), func(r *hiss.Rule) bool { return r.Out }))
+	if len(config.HissApps(others)) > 0 {
+		return nil
+	}
+	var outs []*hiss.Rule
+	for _, r := range s.Rules {
+		if r.Out {
+			own := *r
+			own.Part = 0 // those of the rule lists count here too
+			outs = append(outs, &own)
+		}
+	}
+	_, all := s.Having(outs).AllTraffic(false, "app", "device", "group")
+	return all
 }
 
 // takesAll: all traffic of who opens the flow is the policy's, where it takes all

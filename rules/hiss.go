@@ -331,7 +331,11 @@ type ToConvert struct {
 }
 
 // Convert writes the rules of a policy in version 2.
-func Convert(q ToConvert) (Converted, error) {
+func Convert(q ToConvert) (Converted, error) { return toHiss(q, false) }
+
+// toHiss is Convert. boxed: what the box of apps says goes into the text later (ToNewest),
+// so the apps stay there unless a rule names one.
+func toHiss(q ToConvert, boxed bool) (Converted, error) {
 	apps, text, mode := q.Apps, q.Text, q.Mode
 	out := Converted{Apps: apps, Notes: []ConvertedNote{}}
 	if mode == ModeApps {
@@ -359,7 +363,7 @@ func Convert(q ToConvert) (Converted, error) {
 			l = strings.TrimSpace(l)
 			return config.IsAppSite(l) || isAppLine(l, ModeAny)
 		})
-		moves := named || slices.ContainsFunc(apps, func(a string) bool {
+		moves := named || !boxed && slices.ContainsFunc(apps, func(a string) bool {
 			p, err := config.ParseApp(a)
 			return err == nil && (p.Tag != "" || p.Limited)
 		})

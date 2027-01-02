@@ -1092,6 +1092,25 @@ Rules are in version 2 if their first line is `@rules 2`. All others are in vers
 - The action `cut`, also new in 2.2, ends open connections once: `login.example -> cut(media.example)`.
   It is for every app that the policy is for. What a connection over UDP still sends is
   refused for a minute, as nothing else tells the app that it ended.
+- From version 2.2 on the apps of a policy stand in its text too, in a block of their own:
+
+  ```
+  @rules 2.2
+  @place app {
+    app("Slack")
+    !app("Safari")
+  }
+  ```
+
+  Each block works or does not work by itself. Where the system never says which app connects
+  (iPhone, Linux), only the app block is off; the other rules and the MITM block go on.
+- With All Traffic, the lines of its text that have only an app or a device say whose traffic
+  that is. Without such a line it is that of all.
+- From version 2.2 on a rule list is named in the text, `use list "Work"`, also inside of an
+  `if`: then it counts for these apps only.
+- An older policy can be changed to 2.2 as a whole, with its apps and lists. Where that could
+  not mean the same, it stays as it is and Snake says which line is in the way. One thing
+  differs: while it is not known which app connects, what blocks for an app blocks.
 - After sleep Snake waits up to a minute until it knows the network, then does what
   was due meanwhile, for the last 24 hours at most. What was due while Snake did not
   run is not done later: the computer was off, routing was stopped, or on a phone the
