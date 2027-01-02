@@ -23,10 +23,7 @@ type cutRig struct {
 	t *testing.T
 }
 
-func newCutRig(t *testing.T, cuts bool) *cutRig {
-	was := decide.DropsCut.Load()
-	decide.DropsCut.Store(cuts)
-	t.Cleanup(func() { decide.DropsCut.Store(was) })
+func newCutRig(t *testing.T) *cutRig {
 	r := &cutRig{redirectRig(t, nil), t}
 	r.w.hold = func(string, string, netip.AddrPort) net.Conn {
 		a, b := net.Pipe()
@@ -92,15 +89,15 @@ func (r *cutRig) wasReset(c net.Conn) bool {
 // What is blocked when the settings are saved ends at once, with a reset, and all
 // else goes on.
 func TestDropCutsOpen(t *testing.T) {
-	r := newCutRig(t, true)
+	r := newCutRig(t)
 	r.set("nobody.example")
 	tcp, udp, other := r.open("tcp", "games.example"), r.open("udp", "games.example"), r.open("tcp", "other.example")
-	r.set("drop:nobody.example")
+	r.set("@rules 2.2\nnobody.example -> drop")
 	time.Sleep(20 * time.Millisecond)
 	if !r.goesOn(tcp) || !r.goesOn(udp) {
 		t.Fatal("a rule about another site cut them")
 	}
-	r.set("drop:games.example")
+	r.set("@rules 2.2\ngames.example -> drop")
 	if !r.wasReset(tcp) {
 		t.Error("not reset")
 	}
@@ -120,7 +117,7 @@ func TestDropCutsOpen(t *testing.T) {
 	}
 	// By its address, too, and after a pause in which no rule counted.
 	r.e.SetPause(Pause{On: true})
-	r.set("drop:cidr:198.51.100.11/32")
+	r.set("@rules 2.2\n198.51.100.11/32 -> drop")
 	time.Sleep(20 * time.Millisecond)
 	if !r.goesOn(other) {
 		t.Error("cut while paused")
@@ -131,23 +128,25 @@ func TestDropCutsOpen(t *testing.T) {
 	}
 }
 
-// Without that, drop is for new connections only.
+// Rules before version 2.2, and drop(cut: false), are for new connections only.
 func TestDropLeavesOpen(t *testing.T) {
-	r := newCutRig(t, false)
-	r.set("nobody.example")
-	tcp, udp := r.open("tcp", "games.example"), r.open("udp", "games.example")
-	r.set("drop:games.example")
-	r.e.Moved()
-	time.Sleep(50 * time.Millisecond)
-	if !r.goesOn(tcp) || !r.goesOn(udp) {
-		t.Error("cut")
+	for _, rule := range []string{"drop:games.example", "@rules 2.1\ngames.example -> drop", "@rules 2.2\ngames.example -> drop(cut: false)"} {
+		r := newCutRig(t)
+		r.set("nobody.example")
+		tcp, udp := r.open("tcp", "games.example"), r.open("udp", "games.example")
+		r.set(rule)
+		r.e.Moved()
+		time.Sleep(50 * time.Millisecond)
+		if !r.goesOn(tcp) || !r.goesOn(udp) {
+			t.Errorf("%s: cut", rule)
+		}
 	}
 }
 
 // The same rules can block by now: another connection set a variable.
 func TestDropCutsLater(t *testing.T) {
-	r := newCutRig(t, true)
-	r.set("@rules 2.1\nvar work = false\nbank.example -> set($work, true)\ngames.example and $work -> drop")
+	r := newCutRig(t)
+	r.set("@rules 2.2\nvar work = false\nbank.example -> set($work, true)\ngames.example and $work -> drop")
 	games, other := r.open("tcp", "games.example"), r.open("tcp", "other.example")
 	time.Sleep(50 * time.Millisecond)
 	if !r.goesOn(games) {
@@ -161,14 +160,14 @@ func TestDropCutsLater(t *testing.T) {
 
 // By the time of day: what the clock of the daemon calls.
 func TestDropCutsByTime(t *testing.T) {
-	r := newCutRig(t, true)
+	r := newCutRig(t)
 	// A time zone in which it is noon, and then one in which it is midnight.
 	zone := func(hour int) *time.Location {
 		now := time.Now().UTC()
 		return time.FixedZone("", ((hour-now.Hour()+36)%24-12)*3600-now.Minute()*60)
 	}
 	r.e.SetZone(zone(12))
-	r.set("@rules 2.1\ngames.example and time in 23:30..00:30 -> drop")
+	r.set("@rules 2.2\ngames.example and time in 23:30..00:30 -> drop")
 	games := r.open("tcp", "games.example")
 	r.e.Moved()
 	time.Sleep(20 * time.Millisecond)
@@ -185,10 +184,10 @@ func TestDropCutsByTime(t *testing.T) {
 // A rule that asks for the network blocks while it is not known. That cuts
 // nothing until it is.
 func TestDropWaitsForNetwork(t *testing.T) {
-	r := newCutRig(t, true)
+	r := newCutRig(t)
 	c := config.Default()
 	c.Routers = []config.Router{{Key: "h", Name: "Home"}}
-	c.Policies = []config.Policy{{ID: 1, Name: "p", Enabled: true, Action: config.ActionDirect, Domains: []string{"@rules 2.1", `games.example and network("Home") -> drop`}}}
+	c.Policies = []config.Policy{{ID: 1, Name: "p", Enabled: true, Action: config.ActionDirect, Domains: []string{"@rules 2.2", `games.example and network("Home") -> drop`}}}
 	r.e.HomeKnown("", nil)
 	r.e.Set(decide.New(c, nil), nil)
 	games := r.open("tcp", "games.example")
@@ -206,8 +205,8 @@ func TestDropWaitsForNetwork(t *testing.T) {
 
 // What a route with for: holds goes on, though a new connection would be blocked.
 func TestHeldRouteIsNotCut(t *testing.T) {
-	r := newCutRig(t, true)
-	rules := "@rules 2.1\nvar work = false\nbank.example -> set($work, true)\ngames.example and not $work -> route(for: 1h), prioritize(1)\ngames.example and $work -> drop"
+	r := newCutRig(t)
+	rules := "@rules 2.2\nvar work = false\nbank.example -> set($work, true)\ngames.example and not $work -> route(for: idle 1h), prioritize(1)\ngames.example and $work -> drop"
 	r.set(rules)
 	games := r.open("tcp", "games.example")
 	r.open("tcp", "bank.example")
@@ -219,7 +218,7 @@ func TestHeldRouteIsNotCut(t *testing.T) {
 
 // Cut ends what it names, once.
 func TestCut(t *testing.T) {
-	r := newCutRig(t, false)
+	r := newCutRig(t)
 	r.set("bank.example")
 	games, udp, other := r.open("tcp", "games.example"), r.open("udp", "games.example"), r.open("tcp", "other.example")
 	fits := func(names []string, a netip.Addr) bool {
@@ -253,7 +252,7 @@ func TestCut(t *testing.T) {
 
 // Connections that Snake opens itself for an app end too.
 func TestDropCutsOwn(t *testing.T) {
-	r := newCutRig(t, true)
+	r := newCutRig(t)
 	r.set("nobody.example")
 	r.lookup(t, "games.example") // who to ask is known from it
 	c, _, err := r.e.Dial(t.Context(), config.App{}, "games.example", 8443)
@@ -264,7 +263,7 @@ func TestDropCutsOwn(t *testing.T) {
 	if !r.goesOn(c) {
 		t.Fatal("not open")
 	}
-	r.set("drop:games.example")
+	r.set("@rules 2.2\ngames.example -> drop")
 	c.SetDeadline(time.Now().Add(5 * time.Second))
 	if _, err := c.Read(make([]byte, 1)); err == nil || timedOut(err) {
 		t.Error("it goes on:", err)
@@ -273,19 +272,19 @@ func TestDropCutsOwn(t *testing.T) {
 
 // A call goes the way of its own policy, but what another one blocks is cut.
 func TestDropCutsCalls(t *testing.T) {
-	r := newCutRig(t, true)
+	r := newCutRig(t)
 	set := func(rule string) {
 		c := config.Default()
 		c.Policies = []config.Policy{{ID: 1, Name: "Video", Enabled: true, Action: config.ActionDirect, Domains: []string{"video.example"}},
-			{ID: 2, Name: "Block", Enabled: true, Action: config.ActionDirect, Domains: []string{rule}}}
+			{ID: 2, Name: "Block", Enabled: true, Action: config.ActionDirect, Domains: strings.Split(rule, "\n")}}
 		r.e.Set(decide.New(c, nil), nil)
 	}
 	o := &openFlow{f: decide.Flow{Dst: netip.MustParseAddr("203.0.114.5"), Network: "udp", Port: 50000, As: 1}}
-	set("drop:cidr:203.0.115.0/24")
+	set("@rules 2.2\n203.0.115.0/24 -> drop")
 	if _, blocked := r.e.blocksOpen(o); blocked {
 		t.Error("another address is blocked")
 	}
-	set("drop:cidr:203.0.114.0/24")
+	set("@rules 2.2\n203.0.114.0/24 -> drop")
 	if by, blocked := r.e.blocksOpen(o); !blocked || by.Policy != 2 {
 		t.Errorf("it goes on: %+v", by)
 	}
@@ -295,7 +294,7 @@ func TestDropCutsCalls(t *testing.T) {
 // cuts nothing, though the rule blocks where it gives no answer.
 func TestDropAsksNoFunction(t *testing.T) {
 	const code = "// @function over(minutes: number): boolean\nfunction over() { return false }"
-	r := newCutRig(t, true)
+	r := newCutRig(t)
 	h := extension.NewHost(extension.NewLocal(extension.Phone), extension.Phone, nil)
 	defer h.Close()
 	h.Set([]extension.Source{{Name: "Kids", Code: code, Allowed: true}})
@@ -303,7 +302,7 @@ func TestDropAsksNoFunction(t *testing.T) {
 	r.e.SetFunctions(h.Call)
 	c := config.Default()
 	c.Extensions = []config.Extension{{Name: "Kids", Code: code}}
-	c.Policies = []config.Policy{{ID: 1, Name: "p", Enabled: true, Action: config.ActionDirect, Domains: strings.Split(`@rules 2.1
+	c.Policies = []config.Policy{{ID: 1, Name: "p", Enabled: true, Action: config.ActionDirect, Domains: strings.Split(`@rules 2.2
 use over from extension "Kids"
 var work = false
 bank.example -> set($work, true)
@@ -323,10 +322,10 @@ games.example and $work and over(60, on_fail: drop) -> drop`, "\n")}}
 
 // What is led into another site ends when that one is blocked.
 func TestDropCutsInto(t *testing.T) {
-	r := newCutRig(t, true)
+	r := newCutRig(t)
 	f := decide.Flow{Names: []string{"games.example"}, Dst: netip.MustParseAddr("198.51.100.10"), Network: "tcp", Port: 443, Into: "other.example"}
 	o := &openFlow{f: f, into: r.e.intoOf(f, nil, netip.Addr{}), cut: func(decide.Verdict) {}}
-	for rule, want := range map[string]bool{"drop:bank.example": false, "drop:other.example": true, "drop:games.example": true} {
+	for rule, want := range map[string]bool{"@rules 2.2\nbank.example -> drop": false, "@rules 2.2\nother.example -> drop": true, "@rules 2.2\ngames.example -> drop": true} {
 		r.set(rule)
 		if _, blocked := r.e.blocksOpen(o); blocked != want {
 			t.Errorf("%s: %v", rule, blocked)
@@ -335,5 +334,44 @@ func TestDropCutsInto(t *testing.T) {
 	defer r.e.ledOpen(func() bool { return true }, o)()
 	if n := r.e.Cut(Cut{Policy: 1, Fits: func(names []string, _ netip.Addr) bool { return slices.Contains(names, "other.example") }}); n != 1 {
 		t.Errorf("%d ended", n)
+	}
+}
+
+// The action cut of a rule: what started it goes on, and what opens after it too.
+func TestRuleCuts(t *testing.T) {
+	r := newCutRig(t)
+	r.set("@rules 2.2\nbank.example -> cut(games.example)\non lookup(shop.example) -> cut(games.example)")
+	r.w.dns["shop.example"] = []string{"198.51.100.13"}
+	other, games, udp := r.open("tcp", "other.example"), r.open("tcp", "games.example"), r.open("udp", "games.example")
+	time.Sleep(20 * time.Millisecond)
+	if !r.goesOn(games) {
+		t.Fatal("cut before")
+	}
+	bank := r.open("tcp", "bank.example")
+	if !r.wasReset(games) || r.goesOn(udp) || !r.goesOn(other) || !r.goesOn(bank) {
+		t.Error("the wrong ones ended")
+	}
+	again := r.open("tcp", "games.example")
+	r.lookup(t, "shop.example")
+	if !r.wasReset(again) {
+		t.Error("a lookup ends nothing")
+	}
+}
+
+// By an address: those that one program opens together all stay.
+func TestRuleCutsTogether(t *testing.T) {
+	r := newCutRig(t)
+	r.set("@rules 2.2\n198.51.100.0/24 -> cut")
+	dst := netip.MustParseAddr("198.51.100.77")
+	ended := 0
+	flow := func(ago time.Duration) {
+		o := &openFlow{f: decide.Flow{Dst: dst}, cut: func(decide.Verdict) { ended++ }}
+		t.Cleanup(r.e.ledOpen(func() bool { return true }, o))
+		o.at = time.Now().Add(-ago)
+	}
+	flow(time.Second)
+	flow(time.Minute)
+	if n := r.e.Cut(Cut{Policy: 1, Addr: dst, Fits: func([]string, netip.Addr) bool { return true }}); n != 1 || ended != 1 {
+		t.Errorf("%d ended, not the old one alone", n)
 	}
 }

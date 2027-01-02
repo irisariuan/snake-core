@@ -29,7 +29,7 @@ require (
 
 require (
 	github.com/coder/websocket v1.8.17
-	github.com/irisariuan/snake-hiss v0.0.0-20270102081608-0676fe8b8090
+	github.com/irisariuan/snake-hiss v0.0.0-20270102111748-482defb536c3
 	github.com/irisariuan/snakey-protocol v0.8.1-0.20261229094140-76719add0007
 	golang.org/x/crypto v0.62.0
 	golang.org/x/sys v0.51.0

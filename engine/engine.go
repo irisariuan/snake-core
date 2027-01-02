@@ -276,6 +276,7 @@ func New(p Platform) *Engine {
 		setCh:       make(chan struct{}),
 	}
 	sessions.Now = e.Now
+	sessions.Cut = e.cutSoon
 	return e
 }
 
