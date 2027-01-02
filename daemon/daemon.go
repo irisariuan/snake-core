@@ -932,12 +932,14 @@ type TunnelStatus struct {
 // POST /v1/rules/format and /v1/rules/convert, "hiss_mitm" them in
 // config.Policy.MITM, and "hiss_extensions" version 2.1 of them, with one text for both
 // and the line use ... from extension: the apps offer that version then,
+// "hiss_22" version 2.2, where the text names the policy's apps and rule lists too, with
+// POST /v1/rules/newest and /v1/rules/blocks,
 // "colours" POST /v1/colours,
 // "browser" POST /v1/browser, "browser_pages" its reports and
 // GET /v1/browser/pages,
 // "only_here" config.Policy.OnlyHere, RulesHere and the marks of the same name,
 // and "changes" in "parsed" of /v1/mitm/live/{id}.
-var features = []string{"country", "selection", "selection_speed", "dns_protocol", "own_dns", "dns_lists", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "mitm_requests", "policy_mitm", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "mitm_rewrite_site", "site_groups", "named_stars", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists", "mitm_try", "extensions_cloud", "mitm_auto", "exits", "browser", "browser_pages", "only_here", "mitm_accept", "extensions_test", "extensions_watch", "extensions_timer", "extensions_websocket", "hiss", "hiss_mitm", "hiss_extensions", "colours"}
+var features = []string{"country", "selection", "selection_speed", "dns_protocol", "own_dns", "dns_lists", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "mitm_requests", "policy_mitm", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "mitm_rewrite_site", "site_groups", "named_stars", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists", "mitm_try", "extensions_cloud", "mitm_auto", "exits", "browser", "browser_pages", "only_here", "mitm_accept", "extensions_test", "extensions_watch", "extensions_timer", "extensions_websocket", "hiss", "hiss_mitm", "hiss_extensions", "hiss_22", "colours"}
 
 // Status is the daemon's state.
 type Status struct {
