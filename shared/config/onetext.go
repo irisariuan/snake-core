@@ -201,7 +201,8 @@ func (c *Config) Traffic(p Policy) string {
 }
 
 // Agree is what a policy with these MITM rules goes on with while others wait, if some are
-// in version 2.1: all of its texts, as the names in one and "*" need the others.
+// in version 2.1: its texts with such rules, and all of them if one has "*", which is what
+// the others name.
 func (c *Config) Agree(p Policy) (a MITMAgreed, ok bool) {
 	mark := c.TabMark(p)
 	if mark == "" {
@@ -212,6 +213,9 @@ func (c *Config) Agree(p Policy) (a MITMAgreed, ok bool) {
 		a.Lines = p.MITM
 	} else if texts, err := c.HissTexts(p); err == nil {
 		a.Lines, a.Texts, a.Unused = p.MITM, texts, p.AllTraffic && !p.AllTrafficRules
+		if tab := a.texts(); !slices.ContainsFunc(tab, func(t string) bool { return strings.Contains(t, "*") }) {
+			a.Texts = slices.DeleteFunc(texts, func(t string) bool { return !opensIn(t) }) // the others can be long
+		}
 	}
 	return a, true
 }
@@ -273,18 +277,36 @@ func (c *Config) HoldTab(p *Policy, was *Config, old Policy) {
 
 // HoldAsked is for a policy that an app has wait for the person's yes (MITMHeld) without
 // saying what goes on meanwhile: what it had as old, in the settings was. Where its MITM
-// rules, which are in version 2.1, are the same as before, there is nothing to wait for.
+// rules, which are in version 2.1, are those that the person agreed to before, there is
+// nothing to wait for.
 func (c *Config) HoldAsked(p *Policy, was *Config, old Policy) {
-	if !p.MITMHeld || old.MITMHeld || c.TabMark(*p) == "" {
+	mark := ""
+	if p.MITMHeld {
+		mark = c.TabMark(*p)
+	}
+	if mark == "" {
 		return
 	}
-	led := was.Redirects(old)
-	if c.SameTab(*p, was, old) && SameContent(p.Content, old.Content) && (old.MITMAuto || !p.MITMAuto) &&
-		!slices.ContainsFunc(c.Redirects(*p), func(r string) bool { return !slices.Contains(led, r) }) {
-		p.MITMHeld, p.MITMAgreed = false, nil
-		return
+	a := old.MITMAgreed
+	if !old.MITMHeld {
+		now, ok := was.Agree(old)
+		if a = &now; !ok && was.HasTab(old) { // in version 2, or a tab from before
+			now = MITMAgreed{Content: old.Content, Auto: old.MITMAuto, Redirects: was.Redirects(old)}
+			if c.SameTab(*p, was, old) {
+				now.Mark = mark
+			}
+		}
 	}
-	p.MITMAgreed = c.goesOn(*p, was, old)
+	if a != nil && a.Mark == mark && SameContent(p.Content, a.Content) && (a.Auto || !p.MITMAuto) {
+		led := a.redirects()
+		if !slices.ContainsFunc(c.Redirects(*p), func(r string) bool { return !led[r] }) {
+			p.MITMHeld, p.MITMAgreed = false, nil
+			return
+		}
+	}
+	if !old.MITMHeld { // else what it goes on with already stays (keepMITM)
+		p.MITMAgreed = c.goesOn(*p, was, old)
+	}
 }
 
 // goesOn is what the policy p goes on with while its MITM rules wait, when it was old in
@@ -297,8 +319,11 @@ func (c *Config) goesOn(p Policy, was *Config, old Policy) *MITMAgreed {
 	if !ok {
 		a = MITMAgreed{Lines: old.MITM, Content: old.Content, Auto: old.MITMAuto, Redirects: was.Redirects(old)}
 	}
-	if c.Traffic(p) != was.Traffic(old) && (len(a.Texts) == 0 || a.AnySite()) {
-		return nil // for other connections they would open other sites
+	if c.Traffic(p) != was.Traffic(old) {
+		if len(a.Texts) == 0 || a.AnySite() || c.TakesNothing(p) {
+			return nil // for other connections they would open other sites
+		}
+		a.Content = nil // that would change those too
 	}
 	return &a
 }

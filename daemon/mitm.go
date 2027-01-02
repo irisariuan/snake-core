@@ -416,9 +416,23 @@ func holdMITM(body []byte, was, now *config.Config) {
 	if json.Unmarshal(body, &sent) != nil || len(sent.Policies) != len(now.Policies) {
 		return
 	}
+	room := configMax / 8
 	for i := range now.Policies {
-		if _, there := sent.Policies[i]["mitm_agreed"]; !there {
-			now.HoldAsked(&now.Policies[i], was, policyBefore(was, now.Policies[i]))
+		p := &now.Policies[i]
+		if _, there := sent.Policies[i]["mitm_agreed"]; there || !p.MITMHeld {
+			continue
+		}
+		w := policyBefore(was, *p)
+		now.HoldAsked(p, was, w)
+		if p.MITMAgreed == nil || w.MITMHeld {
+			continue
+		}
+		// An app sends it back with the settings, which may not get too large.
+		for _, t := range p.MITMAgreed.Texts {
+			room -= len(t)
+		}
+		if room < 0 {
+			p.MITMAgreed = nil
 		}
 	}
 }

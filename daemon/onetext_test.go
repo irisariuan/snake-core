@@ -129,8 +129,19 @@ func TestListWaitsForYes(t *testing.T) {
 		return now
 	}
 	chosen := save(was, "", func(c *config.Config) { c.Policies[0].Lists = []string{"l"} })
+	if a := chosen.Policies[0].MITMAgreed; len(a.Texts) != 1 {
+		t.Errorf("it goes on with %q", a.Texts)
+	}
 	if use, held := inUse(t, chosen, "p"); !held || !strings.Contains(use, "own.") || strings.Contains(use, "list.") {
 		t.Errorf("list chosen: in use %q, waits %v", use, held)
+	}
+	back := save(chosen, "", func(c *config.Config) { c.Policies[0].Lists = nil })
+	if use, held := inUse(t, back, "p"); held || !strings.Contains(use, "own.") {
+		t.Errorf("list taken out again: in use %q, waits %v", use, held)
+	}
+	still := save(chosen, "", func(c *config.Config) { c.Policies[0].Name = "q" })
+	if use, held := inUse(t, still, "q"); !held || !strings.Contains(use, "own.") {
+		t.Errorf("still waits: in use %q, waits %v", use, held)
 	}
 	none := save(was, `,"mitm_agreed":null`, func(c *config.Config) { c.Policies[0].Lists = []string{"l"} })
 	if use, held := inUse(t, none, "p"); !held || use != "" {
@@ -151,6 +162,15 @@ func TestListWaitsForYes(t *testing.T) {
 	other := save(yes, "", func(c *config.Config) { c.RuleLists[0].Domains = inLines("@rules 2.1\nads.example" + block("new")) })
 	if use, held := inUse(t, other, "p"); !held || !strings.Contains(use, "list.") || strings.Contains(use, "new.") {
 		t.Errorf("list changed: in use %q, waits %v", use, held)
+	}
+	// Nor do they go on for connections that the policy did not take before.
+	app := save(was, "", func(c *config.Config) { c.Policies[0].Apps = []string{"name:curl"} })
+	app.Policies[0].MITMHeld = false
+	nothing := save(app, "", func(c *config.Config) {
+		c.Policies[0].Apps, c.Policies[0].Domains = nil, inLines("@rules 2.1"+block("own"))
+	})
+	if use, held := inUse(t, nothing, "p"); !held || use != "" {
+		t.Errorf("takes nothing now: in use %q, waits %v", use, held)
 	}
 	// A new redirect would show another site under the old name.
 	led := save(yes, "", func(c *config.Config) {
