@@ -228,10 +228,10 @@ saves a policy which now uses the MITM rules of a list, or other ones in it, ask
 person first, and saves it with `mitm_held` as long as they have not said yes.
 `mitm_agreed` is what goes on meanwhile: there `texts` has the policy's text and those of
 its lists from before, and an app sends them back as they are. An app that only says
-`"mitm_held": true` need not know any of this: the helper
-fills in what the policy had before, and where its MITM rules are the same as before it
-has nothing wait, so read the settings again after that. With `"mitm_agreed": null`
-nothing goes on meanwhile. With `?synced=1` all stays as it was sent. To say yes, send `"mitm_held": false`. What
+`"mitm_held": true` need not know any of this: the helper fills in what the policy had
+before, and has nothing wait where its MITM rules are those that the person agreed to, so
+read the settings again after that. With `"mitm_agreed": null` nothing goes on meanwhile.
+To say yes, send `"mitm_held": false`. What
 `POST /v1/lists/read` gives says with `mitm` how many rules of a list open sites. In
 settings that a managing computer sends, all of this has to be as it was.
 

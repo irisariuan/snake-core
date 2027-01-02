@@ -272,59 +272,86 @@ func (c *Config) HoldTab(p *Policy, was *Config, old Policy) {
 	if p.MITMHeld || c.TabMark(*p) == "" || c.SameTab(*p, was, old) {
 		return
 	}
-	p.MITMHeld, p.MITMAgreed = true, c.goesOn(*p, was, old)
+	p.MITMHeld, p.MITMAgreed = true, nil
+	if old.MITMHeld {
+		return
+	}
+	p.MITMAgreed = was.inUse(old)
+	if p.MITMAgreed != nil && c.Traffic(*p) != was.Traffic(old) {
+		p.MITMAgreed = c.forOthers(*p, *p.MITMAgreed)
+	}
 }
 
 // HoldAsked is for a policy that an app has wait for the person's yes (MITMHeld) without
-// saying what goes on meanwhile: what it had as old, in the settings was. Where its MITM
-// rules, which are in version 2.1, are those that the person agreed to before, there is
-// nothing to wait for.
+// saying what goes on meanwhile: what it had as old, in the settings was, or went on with
+// then (MITMAgreed of both). Where its MITM rules, which are in version 2.1, are those that
+// the person agreed to before, there is nothing to wait for.
 func (c *Config) HoldAsked(p *Policy, was *Config, old Policy) {
-	mark := ""
-	if p.MITMHeld {
-		mark = c.TabMark(*p)
+	if !p.MITMHeld {
+		return
 	}
+	same := c.sameRules(*p, was, old)
+	if same && old.MITMHeld && SameContent(p.Content, old.Content) && p.MITMAuto == old.MITMAuto {
+		return // nothing is new, and that waited already
+	}
+	mark := c.TabMark(*p)
 	if mark == "" {
 		return
 	}
-	a := old.MITMAgreed
-	if !old.MITMHeld {
-		now, ok := was.Agree(old)
-		if a = &now; !ok && was.HasTab(old) { // in version 2, or a tab from before
-			now = MITMAgreed{Content: old.Content, Auto: old.MITMAuto, Redirects: was.Redirects(old)}
-			if c.SameTab(*p, was, old) {
-				now.Mark = mark
-			}
-		}
+	var a *MITMAgreed
+	if old.MITMHeld {
+		a = old.MITMAgreed
+	} else {
+		a = was.inUse(old)
 	}
-	if a != nil && a.Mark == mark && SameContent(p.Content, a.Content) && (a.Auto || !p.MITMAuto) {
-		led := a.redirects()
-		if !slices.ContainsFunc(c.Redirects(*p), func(r string) bool { return !led[r] }) {
-			p.MITMHeld, p.MITMAgreed = false, nil
-			return
-		}
+	if a != nil && !same && c.Traffic(*p) != was.Traffic(old) {
+		a = c.forOthers(*p, *a)
 	}
-	if !old.MITMHeld { // else what it goes on with already stays (keepMITM)
-		p.MITMAgreed = c.goesOn(*p, was, old)
+	p.MITMAgreed = a
+	if a == nil || !SameContent(p.Content, a.Content) || p.MITMAuto && !a.Auto {
+		return
+	}
+	if a.Mark != mark && (a.Mark != "" || old.MITMHeld || !c.SameTab(*p, was, old)) {
+		return
+	}
+	led := a.redirects()
+	if !slices.ContainsFunc(c.Redirects(*p), func(r string) bool { return !led[r] }) {
+		p.MITMHeld, p.MITMAgreed = false, nil
 	}
 }
 
-// goesOn is what the policy p goes on with while its MITM rules wait, when it was old in
-// the settings was; nil: nothing.
-func (c *Config) goesOn(p Policy, was *Config, old Policy) *MITMAgreed {
-	if old.MITMHeld || !was.HasTab(old) {
+// sameRules: both have the same rules, letter for letter, also in their rule lists.
+func (c *Config) sameRules(p Policy, was *Config, old Policy) bool {
+	return p.AllTraffic == old.AllTraffic && p.AllTrafficRules == old.AllTrafficRules && (p.From == nil) == (old.From == nil) &&
+		slices.Equal(p.Apps, old.Apps) && slices.Equal(p.ExcludeApps, old.ExcludeApps) && slices.Equal(p.Domains, old.Domains) &&
+		slices.Equal(p.ASNs, old.ASNs) && slices.Equal(p.CIDRs, old.CIDRs) && slices.Equal(p.MITM, old.MITM) && slices.Equal(p.Lists, old.Lists) &&
+		!slices.ContainsFunc(p.Lists, func(n string) bool {
+			a, ok := c.List(n)
+			b, had := was.List(n)
+			return ok != had || !slices.Equal(a.Domains, b.Domains) || !slices.Equal(a.ASNs, b.ASNs) || !slices.Equal(a.CIDRs, b.CIDRs)
+		})
+}
+
+// inUse is Agree for a policy of which nothing waits, in either version; nil: it has no
+// MITM rules.
+func (c *Config) inUse(p Policy) *MITMAgreed {
+	if !c.HasTab(p) {
 		return nil
 	}
-	a, ok := was.Agree(old)
+	a, ok := c.Agree(p)
 	if !ok {
-		a = MITMAgreed{Lines: old.MITM, Content: old.Content, Auto: old.MITMAuto, Redirects: was.Redirects(old)}
+		a = MITMAgreed{Lines: p.MITM, Content: p.Content, Auto: p.MITMAuto, Redirects: c.Redirects(p)}
 	}
-	if c.Traffic(p) != was.Traffic(old) {
-		if len(a.Texts) == 0 || a.AnySite() || c.TakesNothing(p) {
-			return nil // for other connections they would open other sites
-		}
-		a.Content = nil // that would change those too
+	return &a
+}
+
+// forOthers is what is left of a for the policy p, which is for other connections than when
+// that was agreed to; nil: nothing.
+func (c *Config) forOthers(p Policy, a MITMAgreed) *MITMAgreed {
+	if len(a.Texts) == 0 || a.AnySite() || c.TakesNothing(p) {
+		return nil // they would open other sites
 	}
+	a.Content = nil // that would change those too
 	return &a
 }
 

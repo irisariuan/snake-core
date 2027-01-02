@@ -172,6 +172,46 @@ func TestListWaitsForYes(t *testing.T) {
 	if use, held := inUse(t, nothing, "p"); !held || use != "" {
 		t.Errorf("takes nothing now: in use %q, waits %v", use, held)
 	}
+	// The same where it waited already, also for an app that sends back what goes on.
+	for _, sends := range []bool{false, true} {
+		then := save
+		if sends {
+			then = func(was *config.Config, _ string, change func(c *config.Config)) *config.Config {
+				agreed, _ := json.Marshal(was.Policies[0].MITMAgreed)
+				return save(was, `,"mitm_agreed":`+string(agreed), change)
+			}
+		}
+		waits := save(app, "", func(c *config.Config) { c.Policies[0].Lists = []string{"l"} })
+		if use, held := inUse(t, waits, "p"); !held || !strings.Contains(use, "own.") {
+			t.Fatalf("for curl: in use %q, waits %v", use, held)
+		}
+		nothing := then(waits, "", func(c *config.Config) {
+			c.Policies[0].Apps, c.Policies[0].Lists, c.Policies[0].Domains = nil, nil, inLines("@rules 2.1"+block("own"))
+		})
+		if use, held := inUse(t, nothing, "p"); !held || use != "" {
+			t.Errorf("%v: takes nothing later: in use %q, waits %v", sends, use, held)
+		}
+		wide, _ := copyConfig(app)
+		wide.Policies[0].Domains = inLines("@rules 2.1\na.example" + block("**"))
+		wide.Policies[0].Content = []config.ContentRule{{Direction: "download", Where: "body", Pattern: "x"}}
+		wide = save(wide, "", func(c *config.Config) {
+			c.Policies[0].Domains = append(c.Policies[0].Domains, inLines(block("new"))...)
+		})
+		if _, held := inUse(t, wide, "p"); !held || wide.Policies[0].MITMAgreed == nil {
+			t.Fatal("does not go on for curl")
+		}
+		all := then(wide, "", func(c *config.Config) { c.Policies[0].AllTraffic = true })
+		if use, held := inUse(t, all, "p"); !held || use != "" || all.Policies[0].MITMAgreed != nil {
+			t.Errorf("%v: for all traffic: in use %q, waits %v", sends, use, held)
+		}
+	}
+	// Content rules are for all that the policy takes, so they wait when that is more.
+	content, _ := copyConfig(app)
+	content.Policies[0].Content = []config.ContentRule{{Direction: "download", Where: "body", Pattern: "x"}}
+	more := save(content, "", func(c *config.Config) { c.Policies[0].Apps = nil })
+	if use, held := inUse(t, more, "p"); !held || !strings.Contains(use, "own.") || len(more.Intercepts()[1].Content) > 0 {
+		t.Errorf("content rules for more: in use %q, waits %v", use, held)
+	}
 	// A new redirect would show another site under the old name.
 	led := save(yes, "", func(c *config.Config) {
 		c.Policies[0].Domains = append(c.Policies[0].Domains, "old.example -> redirect(new.example)")

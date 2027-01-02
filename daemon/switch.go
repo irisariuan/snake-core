@@ -327,11 +327,11 @@ func (s *Switch) saveStopped(body []byte, cfg *config.Config, rev string, synced
 		keepExtensions(body, was, cfg)
 		cfg.KeepExits(was)
 		cfg.KeepOnlyHere(was)
+		holdMITM(body, was, cfg)
 	} else {
 		was = config.Default()
 	}
 	if !synced {
-		holdMITM(body, was, cfg)
 		if err := decide.RefuseSave(cfg, was); err != nil {
 			return "", http.StatusBadRequest, err
 		}
