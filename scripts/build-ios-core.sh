@@ -6,7 +6,8 @@
 #
 # Put the result in snake-app/ios/Kit/Frameworks/ (the app's
 # ios/scripts/build-core.sh does both steps). Needs a Mac with Xcode
-# and Go.
+# and Go. The ios job here builds the app with it from snake-app's branch of
+# the same name, else from its main: the only job that compiles ios/App.
 #
 # OpenVPN is inside (the OpenVPN 3 library with OpenSSL and LZ4 linked
 # in statically; scripts/build-ios-deps.sh builds those first, which

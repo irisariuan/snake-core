@@ -382,6 +382,11 @@ var ruleLines = []string{
 
 // hissLines are lines of version 2.
 var hissLines = []string{"a.example # a note", "", "b.example -> drop", "!c.example", `extension("sorter") == "x" -> route`, "203.0.113.0/24"}
+
+// Without MITM rules: in version 2.1 only the core knows whether they are the same as
+// before, and the app asks it (Config.HoldAsked).
+var hissHeads = []string{"@rules 2", "@rules 2.1"}
+
 var openLines = []string{"x.example", "!y.example", "extension:z.example;run:sorter", "drop:a.example/ads", "*", "**", "drop:**/x"}
 var appRules = []string{"[tag=x]:Safari", "Mail", "[route=false;tag=x]:Chrome", "[tag=y]:Notes"}
 
@@ -500,8 +505,8 @@ func (w *world) do(d *device, c *config.Config) string {
 			p.Enabled = !p.Enabled
 		case 2, 3:
 			p.Domains = w.lines(4, ruleLines)
-			if w.is(30) {
-				p.Domains = append([]string{"@rules 2", ""}, w.some(hissLines...)...)
+			if w.is(40) {
+				p.Domains = append([]string{w.of(hissHeads...), ""}, w.some(hissLines...)...)
 			}
 		case 4:
 			p.Apps = w.lines(2, appRules)
@@ -671,7 +676,7 @@ func (w *world) do(d *device, c *config.Config) string {
 		n := w.of(listNames...)
 		lines := append(w.lines(2, ruleLines[:5]), "l.example")
 		if w.is(25) {
-			lines = append([]string{"@rules 2"}, append(w.some("b.example -> drop", "!c.example"), "l.example")...)
+			lines = append([]string{w.of(hissHeads...)}, append(w.some("b.example -> drop", "!c.example"), "l.example")...)
 			for k := range c.Policies {
 				if p := &c.Policies[k]; !config.IsHiss(p.Domains) && p.From == nil {
 					p.Lists = filter(p.Lists, func(l string) bool { return l != n })
@@ -1269,16 +1274,21 @@ func TestRoundsAsSwift(t *testing.T) {
 	seed, _ := strconv.ParseUint(os.Getenv("SNAKE_SWIFT_SEED"), 10, 64)
 	const workers, rounds = 4, 25
 	if program == "" {
-		g, n := &goDevices{}, 0
+		g, n, newer := &goDevices{}, 0, 0
 		for p := range readKept[pair](t, kept) {
 			got := g.round(p.Q)
 			if a, b := got.plain(t), p.A.plain(t); a != b {
 				t.Fatalf("round %d is not as SnakeKit does it:\n%s", n, difference(a, b))
+			} else if strings.Contains(b, fmt.Sprintf(`"format": %d`, oneTextFormat)) {
+				newer++
 			}
 			n++
 		}
 		if n < 100 {
 			t.Fatalf("only %d rounds", n)
+		}
+		if newer < 10 {
+			t.Fatalf("only %d rounds with rules in version 2.1", newer)
 		}
 	}
 	keep := make([][]pair, workers)
