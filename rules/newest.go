@@ -24,6 +24,8 @@ type ToUpgrade struct {
 	AllTraffic  bool     `json:"all_traffic"`
 	// AllTrafficRules: its rules are used too then.
 	AllTrafficRules bool `json:"all_traffic_rules"`
+	// RulesHere: some of it is kept on this device only (config.Policy.RulesHere).
+	RulesHere bool `json:"rules_here"`
 }
 
 // ToNewest writes all that a policy is for as one text in version 2.2 with the same meaning:
@@ -42,6 +44,9 @@ func ToNewest(c *config.Config, q ToUpgrade) (Upgraded, error) {
 	old := func(s string) bool { return !blank(s) && !config.IsHiss(strings.Split(s, "\n")) }
 	if config.IsNewer22(text) {
 		return out, errors.New("these rules are in the newest version already")
+	}
+	if q.RulesHere {
+		return out, errors.New("some apps or rules of this policy are kept on this device only, and one text cannot say that yet: it stays in its version until they are not")
 	}
 	routed := false // it had a rule that takes something
 	if old(text) {

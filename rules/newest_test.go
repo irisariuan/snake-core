@@ -128,7 +128,7 @@ func TestToNewest(t *testing.T) {
 			t.Errorf("%+v: %+v %v", x.q, got, err)
 		}
 	}
-	for _, q := range []ToUpgrade{{Text: "@rules 2.2\na.example"}, {Text: "@rules 2.1\na.example", Tab: "@rules 2\na.example"}, {Text: "a.example", Lists: []string{"gone"}}} {
+	for _, q := range []ToUpgrade{{Text: "a.example", RulesHere: true}, {Text: "@rules 2.2\na.example"}, {Text: "@rules 2.1\na.example", Tab: "@rules 2\na.example"}, {Text: "a.example", Lists: []string{"gone"}}} {
 		if got, err := ToNewest(c, q); err == nil {
 			t.Errorf("%+v: %+v", q, got)
 		}
