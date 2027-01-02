@@ -14,6 +14,7 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/decide"
+	"github.com/irisariuan/snake-core/shared/extension"
 )
 
 // cutRig is a device with open connections.
@@ -103,11 +104,19 @@ func TestDropCutsOpen(t *testing.T) {
 	if !r.wasReset(tcp) {
 		t.Error("not reset")
 	}
-	if r.goesOn(udp) {
+	since := newest(r.e)
+	if r.goesOn(udp) || r.goesOn(udp) {
 		t.Error("the datagrams go on")
+	}
+	if rec := last(t, r.e, since, "198.51.100.10:8443"); rec.Via != "block" || rec.Verdict.PolicyName != "p" || rec.Name != "games.example" || newest(r.e) != since+1 {
+		t.Errorf("record: %+v", rec)
 	}
 	if !r.goesOn(other) {
 		t.Error("another site was cut")
+	}
+	r.set("nobody.example")
+	if !r.goesOn(udp) {
+		t.Error("the rule is gone, and the datagrams are still refused")
 	}
 	// By its address, too, and after a pause in which no rule counted.
 	r.e.SetPause(Pause{On: true})
@@ -239,4 +248,74 @@ func TestCut(t *testing.T) {
 	}
 	r.open("tcp", "games.example") // nothing is blocked
 	r.open("udp", "games.example")
+}
+
+// Connections that Snake opens itself for an app end too.
+func TestDropCutsOwn(t *testing.T) {
+	r := newCutRig(t, true)
+	r.set("nobody.example")
+	r.lookup(t, "games.example") // who to ask is known from it
+	c, _, err := r.e.Dial(t.Context(), config.App{}, "games.example", 8443)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if !r.goesOn(c) {
+		t.Fatal("not open")
+	}
+	r.set("drop:games.example")
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := c.Read(make([]byte, 1)); err == nil || timedOut(err) {
+		t.Error("it goes on:", err)
+	}
+}
+
+// A call goes the way of its own policy, but what another one blocks is cut.
+func TestDropCutsCalls(t *testing.T) {
+	r := newCutRig(t, true)
+	set := func(rule string) {
+		c := config.Default()
+		c.Policies = []config.Policy{{ID: 1, Name: "Video", Enabled: true, Action: config.ActionDirect, Domains: []string{"video.example"}},
+			{ID: 2, Name: "Block", Enabled: true, Action: config.ActionDirect, Domains: []string{rule}}}
+		r.e.Set(decide.New(c, nil), nil)
+	}
+	o := &openFlow{f: decide.Flow{Dst: netip.MustParseAddr("203.0.114.5"), Network: "udp", Port: 50000, As: 1}}
+	set("drop:cidr:203.0.115.0/24")
+	if _, blocked := r.e.blocksOpen(o); blocked {
+		t.Error("another address is blocked")
+	}
+	set("drop:cidr:203.0.114.0/24")
+	if by, blocked := r.e.blocksOpen(o); !blocked || by.Policy != 2 {
+		t.Errorf("it goes on: %+v", by)
+	}
+}
+
+// What a function of an extension would say is not known where it was not asked: that
+// cuts nothing, though the rule blocks where it gives no answer.
+func TestDropAsksNoFunction(t *testing.T) {
+	const code = "// @function over(minutes: number): boolean\nfunction over() { return false }"
+	r := newCutRig(t, true)
+	h := extension.NewHost(extension.NewLocal(extension.Phone), extension.Phone, nil)
+	defer h.Close()
+	h.Set([]extension.Source{{Name: "Kids", Code: code, Allowed: true}})
+	r.e.SetExtensions(h.Connection)
+	r.e.SetFunctions(h.Call)
+	c := config.Default()
+	c.Extensions = []config.Extension{{Name: "Kids", Code: code}}
+	c.Policies = []config.Policy{{ID: 1, Name: "p", Enabled: true, Action: config.ActionDirect, Domains: strings.Split(`@rules 2.1
+use over from extension "Kids"
+var work = false
+bank.example -> set($work, true)
+games.example and $work and over(60, on_fail: drop) -> drop`, "\n")}}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	r.e.Set(decide.New(c, nil), nil)
+	games := r.open("tcp", "games.example")
+	r.open("tcp", "bank.example")
+	time.Sleep(3 * cutGap / 2)
+	if !r.goesOn(games) {
+		t.Error("cut")
+	}
+	r.open("tcp", "games.example") // it says no
 }

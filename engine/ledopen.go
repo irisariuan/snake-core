@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"maps"
 	"net/netip"
 	"sync"
 	"time"
@@ -25,14 +26,17 @@ import (
 //	the time of day, the rest    daemon.WatchClock    --/
 //
 // Apart from both, Cut ends those that a rule names, once.
+//
+// The helper's own requests (DialOwn) are not here: they are over in a moment.
 
 type openFlows struct {
 	mu sync.Mutex
 	m  map[*openFlow]struct{}
 	// looking: endBlocked runs or is about to; more: once more after that.
 	looking, more bool
-	// cut are the flows of datagrams that were cut, until when they are refused.
-	cut map[quicFlow]time.Time
+	// cut are the flows of datagrams that were cut, for which they are refused a while.
+	cut   map[quicFlow]*cutFlow
+	sweep int // size of cut at which those that are over are dropped
 }
 
 // openFlow is an open connection, or flow of datagrams.
@@ -43,8 +47,11 @@ type openFlow struct {
 	mu   sync.Mutex
 	lead netip.Addr // where it goes, if that is not f.Dst
 	at   time.Time
-	end  func()
-	cut  func() // as end, and the program sees that it was broken off; nil: not for endBlocked and Cut
+	// end is for a redirect: rule that leads elsewhere now; nil: who opened it sees to that.
+	end func()
+	// cut is as end, and the program sees that it was broken off; nil: not for
+	// endBlocked and Cut. by is what blocks it, if something does.
+	cut func(by decide.Verdict)
 }
 
 // leadOf is openFlow.lead of a connection to dst that goes to to.
@@ -69,6 +76,7 @@ func (e *Engine) ledOpen(still func() bool, o *openFlow) (over func()) {
 		e.endUnled(o)
 		e.endIfBlocked(o)
 	}
+	e.Moved() // that it is open now, or while it was dialed
 	return func() {
 		e.open.mu.Lock()
 		delete(e.open.m, o)
@@ -96,6 +104,9 @@ func (e *Engine) endLed() {
 }
 
 func (e *Engine) endUnled(o *openFlow) {
+	if o.end == nil {
+		return
+	}
 	if _, paused := e.Paused(); paused {
 		return // no rule leads anywhere for now: SetPause looks again
 	}
@@ -116,14 +127,17 @@ func (e *Engine) endBlocked() {
 }
 
 func (e *Engine) endIfBlocked(o *openFlow) {
-	if o.cut != nil && e.blocksOpen(o) {
-		o.cut()
+	if o.cut == nil {
+		return
+	}
+	if by, blocked := e.blocksOpen(o); blocked {
+		o.cut(by)
 	}
 }
 
 // blocksOpen reports whether a rule that cuts blocks the open connection. It is
 // asked as one that is open: what a rule with for: decided for it before holds.
-func (e *Engine) blocksOpen(o *openFlow) bool {
+func (e *Engine) blocksOpen(o *openFlow) (by decide.Verdict, blocked bool) {
 	o.mu.Lock() // first, as Asks writes to said
 	defer o.mu.Unlock()
 	e.mu.RLock()
@@ -131,27 +145,35 @@ func (e *Engine) blocksOpen(o *openFlow) bool {
 	if cuts, _ := e.dec.Cuts(); !cuts || e.unplaced() {
 		// What asks for the network blocks while that is not known, and it may
 		// turn out to be the same one: SetHome or Turned looks again.
-		return false
+		return by, false
 	}
 	f := o.f
 	f.Extensions, f.Sessions, f.At = o.said, e.sessions, e.at
 	if f.Extensions == nil {
 		f.Extensions = &ruleset.Said{}
 	}
-	blocks := func() bool {
-		v := e.planLocked(f, false).v
+	blocks := func(f decide.Flow) bool {
+		f.Extensions.Asks() // what was asked before does not count
+		by = e.planLocked(f, false).v
 		// What an extension would have to say that was not asked is not known:
 		// it stays as it is.
-		return v.Action == config.ActionBlock && v.Cuts && v.Unanswered == "" && e.dec.Asks(f) == ""
+		return by.Action == config.ActionBlock && by.Cuts && by.Unanswered == "" && f.Extensions.Asks() == nil && e.dec.Asks(f) == ""
 	}
-	if blocks() {
-		return true
+	if blocks(f) {
+		return by, true
+	}
+	if f.As != 0 { // a call, of which only its own policy was asked
+		any := f
+		any.As, any.Unsure = 0, nil
+		if blocks(any) {
+			return by, true
+		}
 	}
 	if !o.lead.IsValid() {
-		return false
+		return by, false
 	}
 	f.Lead = o.lead
-	return blocks()
+	return by, blocks(f)
 }
 
 // cutGap is the least time between two looks at all open connections that new
@@ -233,7 +255,7 @@ func (e *Engine) Cut(c Cut) (n int) {
 		case len(c.By) > 0 && len(o.f.Names) > 0 && o.f.Names[0] == c.By[0] && now.Sub(o.at) < cutTogether:
 		case !dec.Covers(c.Policy, o.f.App), !c.Fits(o.f.Names, o.f.Dst):
 		default:
-			o.cut()
+			o.cut(decide.Verdict{})
 			n++
 		}
 	}
@@ -245,24 +267,47 @@ func (e *Engine) Cut(c Cut) (n int) {
 // goes on where it was. Until then it has given up and begins another.
 const cutRefused = time.Minute
 
-func (l *openFlows) refuse(k quicFlow) {
+// cutFlow is a flow that was cut.
+type cutFlow struct {
+	until time.Time
+	by    decide.Verdict // what blocks it, if something does
+	said  bool           // there is a record of that
+}
+
+func (l *openFlows) refuse(k quicFlow, by decide.Verdict) {
 	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.cut == nil {
-		l.cut = map[quicFlow]time.Time{}
+		l.cut = map[quicFlow]*cutFlow{}
 	}
-	for k, until := range l.cut {
-		if now.After(until) {
-			delete(l.cut, k)
-		}
+	if len(l.cut) >= max(l.sweep, 64) {
+		maps.DeleteFunc(l.cut, func(_ quicFlow, c *cutFlow) bool { return now.After(c.until) })
+		l.sweep = 2 * len(l.cut)
 	}
-	l.cut[k] = now.Add(cutRefused)
+	l.cut[k] = &cutFlow{until: now.Add(cutRefused), by: by}
 }
 
-func (l *openFlows) refuses(k quicFlow) bool {
+// refuses reports whether the flow is refused, and by what, where that is to be
+// recorded: once.
+func (l *openFlows) refuses(k quicFlow) (by *decide.Verdict, refused bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	until, ok := l.cut[k]
-	return ok && time.Now().Before(until)
+	c := l.cut[k]
+	if c == nil || time.Now().After(c.until) {
+		return nil, false
+	}
+	if c.said || c.by.Action != config.ActionBlock {
+		return nil, true
+	}
+	c.said = true
+	return &c.by, true
+}
+
+// letGo ends that flows are refused, as other rules count: those that block one
+// say so again.
+func (l *openFlows) letGo() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	clear(l.cut)
 }

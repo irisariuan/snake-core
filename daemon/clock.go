@@ -48,12 +48,12 @@ func (d *Daemon) WatchClock(ctx context.Context) {
 			return
 		case <-tick.C:
 		}
-		d.eng.Moved() // the time of day did
 		some, looking := d.eng.Timed()
 		if from, to, ok := w.look(d.eng.Now(), looking); ok && some {
 			turns, profile := d.eng.Clock(from, to)
 			w.wait(turns, profile)
 		}
+		d.eng.Moved() // the time of day did, and what rules set by it
 		if len(w.turns) == 0 || time.Now().Before(w.again) {
 			continue
 		}

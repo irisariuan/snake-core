@@ -444,6 +444,7 @@ func (e *Engine) who(network string, src, dst netip.AddrPort) (config.App, bool)
 func (e *Engine) Set(dec *decide.Engine, tunnels map[string]Tunnel) {
 	e.set(func() { e.dec, e.tunnels = dec, tunnels })
 	e.led.forgetFailed()
+	e.open.letGo()
 	go e.endLed()
 }
 
@@ -1546,16 +1547,17 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 	var ours atomic.Bool // Snake ended it
 	inside, outside := in, out
 	end := func() { ours.Store(true); inside.Close(); outside.Close() }
-	if own == nil {
-		cut := func() {
-			ours.Store(true)
-			if c, ok := program.(interface{ Reset() error }); ok {
-				c.Reset()
-			}
-			end()
+	o := &openFlow{f: f, v: r.v, said: r.said, lead: leadOf(dst, to), cut: func(decide.Verdict) {
+		ours.Store(true)
+		if c, ok := program.(interface{ Reset() error }); ok {
+			c.Reset()
 		}
-		defer e.ledOpen(still, &openFlow{f: f, v: r.v, said: r.said, lead: leadOf(dst, to), end: end, cut: cut})()
+		end()
+	}}
+	if own == nil {
+		o.end = end
 	}
+	defer e.ledOpen(still, o)()
 	if own == nil && (dst.Port() == 80 || e.intercepts(app, opener, dst)) {
 		var done bool
 		redial := func(ctx context.Context) (net.Conn, error) {
@@ -1806,10 +1808,19 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 		return
 	}
 	k := quicFlow{sniffKey(app), src, dst}
-	if e.open.refuses(k) {
+	by, cut := e.open.refuses(k)
+	if cut && by == nil {
 		return
 	}
 	chain, shared := e.namesOf(app, "udp", dst)
+	if cut {
+		rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: *by, Via: "block"}
+		if len(chain) > 0 {
+			rec.Name = chain[0]
+		}
+		e.record(rec)
+		return
+	}
 	known := chain
 	if e.sniffs(chain, shared, dst) {
 		var ended func()
@@ -1888,8 +1899,8 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	defer e.sessions.Opened(app.Device, chain, dst.Addr()).Close()
 	defer e.calls.opened(app, rec.Verdict)()
 	end := func() { in.Close(); out.Close() }
-	defer e.ledOpen(still, &openFlow{f: f, v: r.v, said: r.said, lead: leadOf(dst, to), end: end, cut: func() {
-		e.open.refuse(k)
+	defer e.ledOpen(still, &openFlow{f: f, v: r.v, said: r.said, lead: leadOf(dst, to), end: end, cut: func(by decide.Verdict) {
+		e.open.refuse(k, by)
 		end()
 	}})()
 	e.relayUDP(in, out)
