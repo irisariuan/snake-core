@@ -4,7 +4,6 @@ package main
 
 import (
 	"errors"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -58,14 +57,9 @@ func runService(o options) (bool, error) {
 	if err != nil || !is {
 		return false, nil
 	}
-	// A service has no console: the log goes to a file, started over
-	// once it has grown large.
-	if st, err := os.Stat(logPath()); err == nil && st.Size() > 4<<20 {
-		os.Rename(logPath(), logPath()+".old")
-	}
-	if f, err := os.OpenFile(logPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
-		log.SetOutput(io.Writer(f))
-		defer f.Close()
+	// A service has no console: the log goes to a file.
+	if w, err := fileLog(logPath()); err == nil {
+		log.SetOutput(w)
 	}
 	return true, svc.Run(serviceName, &service{o})
 }

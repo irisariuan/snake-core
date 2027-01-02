@@ -61,6 +61,9 @@ run:
 	flag.StringVar(&o.ifname, "interface", "", "virtual interface name (default: chosen by the system)")
 	flag.Parse()
 	log.SetFlags(log.LstdFlags)
+	if w := serviceLog(); w != nil {
+		log.SetOutput(w)
+	}
 
 	// Started by the system's service manager (Windows), the helper
 	// takes its stop and wake signals from there.

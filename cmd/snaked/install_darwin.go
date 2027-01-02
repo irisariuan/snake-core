@@ -118,6 +118,10 @@ func uninstall(args []string) error {
 	return nil
 }
 
+// serviceLog is the log file that launchd opened for the installed service,
+// kept small. nil: this one was started some other way.
+func serviceLog() io.Writer { return capLog(os.Stderr, installLog) }
+
 func jobPlist(owner int) string {
 	args := []string{installBin, "-config", configDir + "/client.json", "-socket", socketPath}
 	if owner >= 0 {
