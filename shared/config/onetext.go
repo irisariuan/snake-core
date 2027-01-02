@@ -268,18 +268,39 @@ func (c *Config) HoldTab(p *Policy, was *Config, old Policy) {
 	if p.MITMHeld || c.TabMark(*p) == "" || c.SameTab(*p, was, old) {
 		return
 	}
-	p.MITMHeld, p.MITMAgreed = true, nil
-	if old.MITMHeld || !was.HasTab(old) {
+	p.MITMHeld, p.MITMAgreed = true, c.goesOn(*p, was, old)
+}
+
+// HoldAsked is for a policy that an app has wait for the person's yes (MITMHeld) without
+// saying what goes on meanwhile: what it had as old, in the settings was. Where its MITM
+// rules, which are in version 2.1, are the same as before, there is nothing to wait for.
+func (c *Config) HoldAsked(p *Policy, was *Config, old Policy) {
+	if !p.MITMHeld || old.MITMHeld || c.TabMark(*p) == "" {
 		return
+	}
+	led := was.Redirects(old)
+	if c.SameTab(*p, was, old) && SameContent(p.Content, old.Content) && (old.MITMAuto || !p.MITMAuto) &&
+		!slices.ContainsFunc(c.Redirects(*p), func(r string) bool { return !slices.Contains(led, r) }) {
+		p.MITMHeld, p.MITMAgreed = false, nil
+		return
+	}
+	p.MITMAgreed = c.goesOn(*p, was, old)
+}
+
+// goesOn is what the policy p goes on with while its MITM rules wait, when it was old in
+// the settings was; nil: nothing.
+func (c *Config) goesOn(p Policy, was *Config, old Policy) *MITMAgreed {
+	if old.MITMHeld || !was.HasTab(old) {
+		return nil
 	}
 	a, ok := was.Agree(old)
 	if !ok {
 		a = MITMAgreed{Lines: old.MITM, Content: old.Content, Auto: old.MITMAuto, Redirects: was.Redirects(old)}
 	}
-	if c.Traffic(*p) != was.Traffic(old) && (len(a.Texts) == 0 || a.AnySite()) {
-		return // for other connections they would open other sites
+	if c.Traffic(p) != was.Traffic(old) && (len(a.Texts) == 0 || a.AnySite()) {
+		return nil // for other connections they would open other sites
 	}
-	p.MITMAgreed = &a
+	return &a
 }
 
 // JoinTab makes one text of a policy in version 2.1 that was a router's and has a MITM tab

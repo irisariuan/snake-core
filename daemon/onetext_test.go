@@ -111,6 +111,56 @@ func TestYesInOneText(t *testing.T) {
 	}
 }
 
+// An app that has the MITM rules of a list wait only says so: the policy's own go on, and
+// where nothing is new nothing waits.
+func TestListWaitsForYes(t *testing.T) {
+	block := func(site string) string { return strings.ReplaceAll(mitmBlock, "bank", site) }
+	was := config.Default()
+	was.RuleLists = []config.RuleList{{Name: "l", Domains: inLines("@rules 2.1\nads.example" + block("list"))}}
+	was.Policies = []config.Policy{{ID: 1, UID: "u", Name: "p", Action: config.ActionDirect, Domains: inLines("@rules 2.1\na.example" + block("own"))}}
+	save := func(was *config.Config, more string, change func(c *config.Config)) *config.Config {
+		now, _ := copyConfig(was)
+		change(now)
+		now.Policies[0].MITMHeld = true
+		holdMITM([]byte(`{"policies":[{"mitm_held":true`+more+`}]}`), was, now)
+		if err := now.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		return now
+	}
+	chosen := save(was, "", func(c *config.Config) { c.Policies[0].Lists = []string{"l"} })
+	if use, held := inUse(t, chosen, "p"); !held || !strings.Contains(use, "own.") || strings.Contains(use, "list.") {
+		t.Errorf("list chosen: in use %q, waits %v", use, held)
+	}
+	none := save(was, `,"mitm_agreed":null`, func(c *config.Config) { c.Policies[0].Lists = []string{"l"} })
+	if use, held := inUse(t, none, "p"); !held || use != "" {
+		t.Errorf("told to use nothing: in use %q, waits %v", use, held)
+	}
+	// With a yes, and then other rules in the list.
+	yes, _ := copyConfig(chosen)
+	yes.Policies[0].MITMHeld = false
+	if err := yes.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	same := save(yes, "", func(c *config.Config) {
+		c.RuleLists[0].Domains = inLines("@rules 2.1\nads.example\nmore.example" + block("list"))
+	})
+	if use, held := inUse(t, same, "p"); held || !strings.Contains(use, "list.") {
+		t.Errorf("only policy rules changed: in use %q, waits %v", use, held)
+	}
+	other := save(yes, "", func(c *config.Config) { c.RuleLists[0].Domains = inLines("@rules 2.1\nads.example" + block("new")) })
+	if use, held := inUse(t, other, "p"); !held || !strings.Contains(use, "list.") || strings.Contains(use, "new.") {
+		t.Errorf("list changed: in use %q, waits %v", use, held)
+	}
+	// A new redirect would show another site under the old name.
+	led := save(yes, "", func(c *config.Config) {
+		c.Policies[0].Domains = append(c.Policies[0].Domains, "old.example -> redirect(new.example)")
+	})
+	if _, held := inUse(t, led, "p"); !held {
+		t.Error("a new redirect does not wait")
+	}
+}
+
 // Settings that say that a policy is from a router, which is not so.
 func TestForgedOrigin(t *testing.T) {
 	c := config.Default()

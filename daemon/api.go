@@ -231,6 +231,9 @@ func handler(d api) http.Handler {
 		// With ?synced=1 the app's sync puts together what was saved on several
 		// devices: nobody is there to correct it.
 		if r.URL.Query().Get("synced") == "" {
+			if !control.FromController(r) {
+				holdMITM(body, d.Config(), cfg)
+			}
 			if err := decide.RefuseSave(cfg, d.Config()); err != nil {
 				fail(w, http.StatusBadRequest, err.Error())
 				return

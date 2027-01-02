@@ -405,6 +405,24 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 	})
 }
 
+// holdMITM is for settings that an app sent as body where the person has not agreed yet to
+// MITM rules of version 2.1, such as those of a rule list: it only says "mitm_held". What
+// the policy had before goes on meanwhile.
+func holdMITM(body []byte, was, now *config.Config) {
+	if !slices.ContainsFunc(now.Policies, func(p config.Policy) bool { return p.MITMHeld }) {
+		return
+	}
+	var sent struct{ Policies []map[string]json.RawMessage }
+	if json.Unmarshal(body, &sent) != nil || len(sent.Policies) != len(now.Policies) {
+		return
+	}
+	for i := range now.Policies {
+		if _, there := sent.Policies[i]["mitm_agreed"]; !there {
+			now.HoldAsked(&now.Policies[i], was, policyBefore(was, now.Policies[i]))
+		}
+	}
+}
+
 const onlyHere = "HTTPS interception can only be changed on the computer itself"
 
 // setsMITM reports whether settings change those of HTTPS interception: it

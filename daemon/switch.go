@@ -331,6 +331,7 @@ func (s *Switch) saveStopped(body []byte, cfg *config.Config, rev string, synced
 		was = config.Default()
 	}
 	if !synced {
+		holdMITM(body, was, cfg)
 		if err := decide.RefuseSave(cfg, was); err != nil {
 			return "", http.StatusBadRequest, err
 		}
