@@ -116,7 +116,21 @@ func (p *policy) about(f Flow) (some, names bool) {
 	}
 	some, names = p.rules.About(ruleset.Flow{Facts: p.facts(f)})
 	// Rules that name nobody are for all, also when none of them does anything.
-	return some || p.p.AllTraffic || len(p.known) == 0, names
+	if p.p.AllTraffic {
+		all, named := p.rules.TakesAll(ruleset.Flow{Facts: p.facts(f)})
+		return some || all != hiss.No, names || named
+	}
+	return some || len(p.known) == 0, names
+}
+
+// takesAll: all traffic of who opens the flow is the policy's, where it takes all
+// (ruleset.Rules.TakesAll).
+func (p *policy) takesAll(f Flow) hiss.Sure {
+	if !p.rules.Hiss() {
+		return hiss.YesSure
+	}
+	all, _ := p.rules.TakesAll(ruleset.Flow{Facts: p.facts(f)})
+	return all
 }
 
 func (p *policy) isAbout(f Flow) bool { some, _ := p.about(f); return some }

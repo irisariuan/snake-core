@@ -386,11 +386,16 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 			scoped = nil
 		case inHiss:
 			var bad string
-			if p.AllTraffic && !p.AllTrafficRules { // saved, not used
+			if p.AllTraffic && !p.AllTrafficRules && !config.IsNewer22(strings.Join(p.Domains, "\n")) { // saved, not used
 				p.Domains, p.Lists = []string{"@rules 2"}, nil
 			}
 			if pol.rules, bad = compileHiss(c, p, asn); bad != "" {
+				if p.AllTraffic && !p.AllTrafficRules {
+					bad += " (with All Traffic the rules also say for which apps that is)"
+				}
 				e.Unsupported = append(e.Unsupported, p.Name+": its rules have a mistake, so it blocks all that it is for: "+bad)
+			} else if pol.known = config.HissApps(pol.rules.Set()); p.AllTraffic && config.IsNewer22(strings.Join(p.Domains, "\n")) {
+				pol.rules = pol.rules.AllTraffic(p.AllTrafficRules)
 			}
 		default:
 			pol.rules = ruleset.Compile("", domains, asns, cidrs, asn)
@@ -399,7 +404,9 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 			e.Unsupported = append(e.Unsupported, p.Name+": its MITM rules have a mistake, so it opens no site: "+err.Error())
 		}
 		if pol.rules.Hiss() {
-			pol.known = config.HissApps(pol.rules.Set())
+			if pol.known == nil {
+				pol.known = config.HissApps(pol.rules.Set())
+			}
 			for _, n := range e.networks(pol.rules.Set()) {
 				e.Unsupported = append(e.Unsupported, p.Name+": network("+strconv.Quote(n)+"): no saved router has this name, and other networks are not known yet. What it blocks is blocked on all of them")
 			}
@@ -788,7 +795,7 @@ func (p *policy) takes(dests []*ruleset.Rules, plain bool, f Flow) ruleset.Answe
 	}
 	// Everything, but the networks the device is on. A name lookup (no
 	// address) is taken too, so names resolve where the traffic goes.
-	if p.p.AllTraffic && !(f.Dst.IsValid() && (config.LinkOnly(f.Dst) || f.Near && config.Private(f.Dst))) {
+	if p.p.AllTraffic && p.takesAll(f) == hiss.YesSure && !(f.Dst.IsValid() && (config.LinkOnly(f.Dst) || f.Near && config.Private(f.Dst))) {
 		return ruleset.Answer{What: ruleset.Route, Rule: RuleAll}
 	}
 	return r
