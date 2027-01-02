@@ -100,7 +100,6 @@ func TestOneTextWaits(t *testing.T) {
 	}
 }
 
-// "*" has no sites where the policy's rules are not used, also while others wait.
 // What a policy goes on with while it waits is not for more sites, when one of its lists
 // gets some.
 func TestWaitsAndTakesMore(t *testing.T) {
@@ -124,6 +123,7 @@ func TestWaitsAndTakesMore(t *testing.T) {
 	}
 }
 
+// "*" has no sites where the policy's rules are not used, also while others wait.
 func TestOneTextUnusedRules(t *testing.T) {
 	was, old := oneText(t, "@rules 2.1\nbank.example\n@place mitm {\n  *\n  a.example\n}")
 	old.AllTraffic = true
