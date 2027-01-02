@@ -17,20 +17,22 @@ type cappedLog struct {
 	size int64 // of the file
 	// limit is raised when there is no new file, so that not every line tries.
 	limit int64
-	anew  func() (io.Writer, error)
+	// anew gives the new file; the one before, with an error, when it has to go
+	// on; nil when there is none at all.
+	anew func() (io.Writer, error)
 }
 
 func (l *cappedLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.size > 0 && l.size+int64(len(p)) > l.limit {
-		if w, err := l.anew(); err == nil {
+		switch w, err := l.anew(); {
+		case err == nil:
 			l.w, l.size, l.limit = w, 0, logLimit
-		} else {
-			if w != nil {
-				l.w = w
-			}
-			l.limit = l.size + logLimit
+		case w != nil:
+			l.w, l.limit = w, l.size+logLimit
+		default:
+			l.w = io.Discard // the next line tries again
 		}
 	}
 	n, err := l.w.Write(p)

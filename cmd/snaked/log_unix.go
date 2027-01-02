@@ -29,7 +29,7 @@ func capLog(f *os.File, path string) io.Writer {
 		return nil
 	}
 	return &cappedLog{w: f, size: st.Size(), limit: logLimit, anew: func() (io.Writer, error) {
-		keepOld(path) // as well as it goes: the disk may be full, and that is a reason to empty it
+		keepOld(path, st) // as well as it goes: the disk may be full, and that is a reason to empty it
 		if err := f.Truncate(0); err != nil {
 			return f, err
 		}
@@ -37,15 +37,15 @@ func capLog(f *os.File, path string) io.Writer {
 	}}
 }
 
-// keepOld copies the newest logLimit of the log at path beside it.
-func keepOld(path string) {
+// keepOld copies the newest logLimit of the log at path, the file like, beside it.
+func keepOld(path string, like os.FileInfo) {
 	from, err := os.Open(path)
 	if err != nil {
 		return
 	}
 	defer from.Close()
 	st, err := from.Stat()
-	if err != nil {
+	if err != nil || !os.SameFile(st, like) {
 		return
 	}
 	old := path + ".old"

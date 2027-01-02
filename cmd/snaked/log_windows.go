@@ -22,11 +22,11 @@ func fileLog(path string) (io.Writer, error) {
 		l.size = st.Size()
 	}
 	l.anew = func() (io.Writer, error) {
-		f.Close() // Windows renames no file that is open
+		f.Close() // Windows would not rename it while it is open here
 		renamed := os.Rename(path, path+".old")
 		next, err := open()
 		if err != nil {
-			return io.Discard, err // tried again after as much as fits one
+			return nil, err
 		}
 		f = next
 		return f, renamed
