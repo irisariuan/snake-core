@@ -2,7 +2,13 @@
 
 package main
 
-import "errors"
+import (
+	"errors"
+	"io"
+)
+
+// serviceLog: no service is installed here, so there is no log file.
+func serviceLog() io.Writer { return nil }
 
 func install(args []string) error {
 	return errors.New("install is not available on this system yet")

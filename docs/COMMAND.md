@@ -46,6 +46,8 @@ In a second terminal:
 | Socket | `/var/run/snake.sock` | `/var/run/snake.sock` | `\\.\pipe\snake` |
 | Log of the installed service | none | `/var/log/snake.log` | `%ProgramData%\Snake\snake.log` |
 
+The log begins anew at 4 MB. The one before it is beside it, with `.old` behind its name.
+
 Beside the settings are `server.json` (the Snake Server), `control.json` and
 `computers.json` (managing computers), `sync-home.json` and the folder `sync-home`
 (syncing through this computer), `sync.json` (syncing this device's policies, once it is
