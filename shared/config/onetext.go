@@ -276,6 +276,13 @@ var sets = regexp.MustCompile(`\bset\s*\(`)
 func (c *Config) Traffic(p Policy) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%v %v %q %q\n", p.AllTraffic, p.AllTrafficRules, p.Apps, p.ExcludeApps)
+	if p.AllTraffic && IsNewer22(hissText(p.Domains)) { // whose traffic that is
+		if texts, err := c.HissTexts(p); err == nil {
+			d, _ := texts.Compile(nil, nil)
+			_, all := d.Set().AllTraffic(false, "app", "device", "group")
+			fmt.Fprintf(h, "%q\n", all.Key())
+		}
+	}
 	set, texts, err := c.hissSet(p)
 	if err == nil && len(set.Vars) > 0 {
 		writeVars(h, texts.All, set.Rules)
