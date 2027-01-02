@@ -127,16 +127,17 @@ func (c *Config) tabMark(p Policy, texts []string) string {
 		fmt.Fprintln(h, c.Traffic(p))
 	}
 	if vars {
-		writeVars(h, texts)
+		writeVars(h, texts, s.Rules)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
-// writeVars writes the values that variables begin with.
-func writeVars(h io.Writer, texts []string) {
+// writeVars writes the values that the variables of these rules begin with.
+func writeVars(h io.Writer, texts []string, rules []*hiss.Rule) {
+	all := keys(rules)
 	for _, t := range texts {
 		for _, n := range hiss.Definitions(t) {
-			if n.Kind == "var" {
+			if n.Kind == "var" && strings.Contains(all, n.Name) {
 				fmt.Fprintf(h, "%q\n", n.Line)
 			}
 		}
@@ -144,16 +145,29 @@ func writeVars(h io.Writer, texts []string) {
 }
 
 // hasVars: the rules may have something to do with a variable. A policy can have some that
-// only its rules for connections are about. It looks for the name anywhere in a rule, so
-// that it never misses one; with a short name it can be wrong the other way.
+// only its other rules are about.
 func hasVars(s *hiss.Set) bool {
+	if len(s.Vars) == 0 {
+		return false
+	}
+	all := keys(s.Rules)
 	for n := range s.Vars {
 		n, _, _ = strings.Cut(n, "\x00") // a local one has its block behind it
-		if slices.ContainsFunc(s.Rules, func(r *hiss.Rule) bool { return strings.Contains(r.Key(), n) }) {
+		if strings.Contains(all, n) {
 			return true
 		}
 	}
 	return false
+}
+
+// keys is where to look for the name of a variable: anywhere in a rule, so that none is
+// missed. With a short name that can be wrong the other way.
+func keys(rules []*hiss.Rule) string {
+	var b strings.Builder
+	for _, r := range rules {
+		b.WriteString(r.Key() + "\n")
+	}
+	return b.String()
 }
 
 // upgraded are the texts with those in version 2 as they are in 2.1: there all lines have
@@ -265,7 +279,7 @@ func (c *Config) Traffic(p Policy) string {
 	fmt.Fprintf(h, "%v %v %q %q\n", p.AllTraffic, p.AllTrafficRules, p.Apps, p.ExcludeApps)
 	set, texts, err := c.hissSet(p)
 	if err == nil && len(set.Vars) > 0 {
-		writeVars(h, texts)
+		writeVars(h, texts, set.Rules)
 		// What they are later goes by the order of the lines that set them. Only those
 		// texts are upgraded, as that takes long for a large one.
 		if slices.ContainsFunc(texts, func(t string) bool { return !IsNewer(t) && sets.MatchString(t) }) {

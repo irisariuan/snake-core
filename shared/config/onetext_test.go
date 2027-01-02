@@ -203,10 +203,18 @@ func TestTabMark(t *testing.T) {
 			t.Errorf("%d\n%s->\n%ssame %v", x.version, x.was, x.now, got)
 		}
 	}
+	// A variable of the MITM rules says nothing of which connections the policy takes.
+	before, b := oneText(t, "@rules 2.1\nvar home = \"x\"\na.example\n@place mitm {\n  ** -> replace(\"a\", \"$home\")\n}")
+	after, a := oneText(t, "@rules 2.1\nvar home = \"y\"\na.example\n@place mitm {\n  ** -> replace(\"a\", \"$home\")\n}")
+	if after.SameTab(a, before, b) || after.Traffic(a) != before.Traffic(b) {
+		t.Error("the value of a variable of the MITM rules")
+	}
 	// What Upgrade makes of these asks for nothing. (Of some other policies it does: where
 	// it says in more words who wins among the rules for connections.)
 	for _, x := range [][2]string{
 		{"@rules 2\na.example", "@rules 2\n" + two},
+		{"@rules 2\na.example", "@rules 2\nvar home = \"q\"\nc.example -> replace(\"a\", \"$home\")"},
+		{"@rules 2\na.example", "@rules 2\nvar home = false\nc.example -> set($home, true)\nc.example and $home -> record"},
 		{"@rules 2\na.example", "@rules 2\n" + two + "c.example/ads -> drop\nc.example -> record\n"},
 		{"@rules 2\nvar v = false\na.example -> set($v, true)\na.example -> set($v, false)", "@rules 2\n** -> record"},
 	} {
