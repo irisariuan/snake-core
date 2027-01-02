@@ -794,7 +794,12 @@ func (h *here) joined(round *config.Config, moved map[kind]map[string]string, ne
 			}
 			return out
 		}
-		p.Lists, p.MITMLists = rename(p.Lists, lists, h.lists), rename(p.MITMLists, mitmLists, h.mitmLists)
+		names := map[string]string{}
+		for i, n := range rename(p.Lists, lists, h.lists) {
+			names[p.Lists[i]] = n
+		}
+		p.RenameLists(names)
+		p.MITMLists = rename(p.MITMLists, mitmLists, h.mitmLists)
 	}
 	var ownLists []config.RuleList
 	for _, l := range w.RuleLists {

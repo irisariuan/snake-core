@@ -51,7 +51,7 @@ func TestStarsInState(t *testing.T) {
 
 // A document with rules in version 2.1 is not for an app from before.
 func TestOneTextFormat(t *testing.T) {
-	for first, format := range map[string]int{"a.example": Format, "@rules 2": Format, "@rules 2.1": oneTextFormat, "@rules 3": oneTextFormat} {
+	for first, format := range map[string]int{"a.example": Format, "@rules 2": Format, "@rules 2.1": oneTextFormat, "@rules 2.2": namedListsFormat, "@rules 3": namedListsFormat} {
 		for _, d := range []*Doc{
 			{Policies: []Fields{{"uid": "u", "domains": []any{"\ufeff", "", first, "b.example"}}}},
 			{Lists: []Fields{{"name": "L", "domains": []any{first}}}},
@@ -69,5 +69,20 @@ func TestOneTextFormat(t *testing.T) {
 	}
 	if got, _, err := keys.OpenDoc(sealed); err != nil || got.Format != oneTextFormat {
 		t.Error(got, err)
+	}
+}
+
+// The text of a policy names its lists from version 2.2 on.
+func TestNamedLists(t *testing.T) {
+	doc := func(text ...any) *Doc {
+		return &Doc{Policies: []Fields{{"uid": "u", "name": "P", "domains": append([]any{"@rules 2.2"}, text...), "lists": []any{"a"}}},
+			Lists: []Fields{{"name": "a", "domains": []any{"a.example"}}, {"name": "b", "domains": []any{"b.example"}}}}
+	}
+	d := doc(`use list "a"`, "c.example")
+	if !d.rename(lists, "a", "x") || !slices.Equal(d.Policies[0].texts("domains"), []string{"@rules 2.2", `use list "x"`, "c.example"}) || d.Policies[0].texts("lists")[0] != "x" {
+		t.Error(d.Policies)
+	}
+	if got := d.renamed(lists, doc(`use list "a"`, "c.example")); got["a"] != "x" {
+		t.Error(got)
 	}
 }

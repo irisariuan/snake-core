@@ -282,6 +282,11 @@ func (m *merger) doc() *Doc {
 	if find(d.Profiles, "uid", d.DefaultProfile) < 0 {
 		d.DefaultProfile = ""
 	}
+	for _, p := range d.Policies {
+		if names, ok := config.UsedLists(p.texts("domains")); ok {
+			p.put("lists", list(names))
+		}
+	}
 	m.revive(d)
 	m.settleVersions(d)
 	m.settleExits(d)

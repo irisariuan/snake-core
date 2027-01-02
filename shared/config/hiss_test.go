@@ -88,12 +88,12 @@ func TestHissTexts(t *testing.T) {
 		RuleList{Name: "two", Domains: []string{"@rules 2", "b.example"}},
 		RuleList{Name: "three", Domains: []string{"drop:c.example"}, CIDRs: []string{"10.0.0.0/8"}, ASNs: []int{64500}})
 	texts, err := c.HissTexts(c.Policies[0])
-	if err != nil || len(texts) != 3 || !strings.Contains(texts[1], "b.example") {
+	if err != nil || len(texts.All) != 3 || !strings.Contains(texts.All[1], "b.example") {
 		t.Fatal(texts, err)
 	}
 	for _, want := range []string{"var switched_1_2", "c.example -> drop", "10.0.0.0/8", "AS64500"} {
-		if !strings.Contains(texts[2], want) {
-			t.Errorf("no %q in %s", want, texts[2])
+		if !strings.Contains(texts.All[2], want) {
+			t.Errorf("no %q in %s", want, texts.All[2])
 		}
 	}
 	if err := c.Validate(); err != nil {
@@ -108,7 +108,7 @@ func TestHissTexts(t *testing.T) {
 func TestListsKeepSessions(t *testing.T) {
 	c := inHiss(Policy{Domains: []string{"@rules 2", "a.example"}}, RuleList{Name: "l", Domains: []string{"route:b.example", "drop:cidr:2001:db8::/32"}})
 	texts, err := c.HissTexts(c.Policies[0])
-	if err != nil || !strings.Contains(texts[1], "for: 10m") || !strings.Contains(texts[1], "2001:db8::/32 -> drop") {
+	if err != nil || !strings.Contains(texts.All[1], "for: 10m") || !strings.Contains(texts.All[1], "2001:db8::/32 -> drop") {
 		t.Error(texts, err)
 	}
 }

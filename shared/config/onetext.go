@@ -13,7 +13,6 @@ import (
 
 	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/interception"
-	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
 // From version 2.1 of the rules on a policy has one text (Policy.Domains): its MITM rules
@@ -279,21 +278,21 @@ func (c *Config) Traffic(p Policy) string {
 	fmt.Fprintf(h, "%v %v %q %q\n", p.AllTraffic, p.AllTrafficRules, p.Apps, p.ExcludeApps)
 	set, texts, err := c.hissSet(p)
 	if err == nil && len(set.Vars) > 0 {
-		writeVars(h, texts, set.Rules)
+		writeVars(h, texts.All, set.Rules)
 		// What they are later goes by the order of the lines that set them. Only those
 		// texts are upgraded, as that takes long for a large one.
-		if slices.ContainsFunc(texts, func(t string) bool { return !IsNewer(t) && sets.MatchString(t) }) {
-			for i, t := range texts {
+		if slices.ContainsFunc(texts.All, func(t string) bool { return !IsNewer(t) && sets.MatchString(t) }) {
+			for i, t := range texts.All {
 				if sets.MatchString(t) {
-					texts[i] = upgraded(h, []string{t}, hiss.Connections)[0]
+					texts.All[i] = upgraded(h, []string{t}, hiss.Connections)[0]
 				}
 			}
-			d, errs := ruleset.CompileHissAll(texts, nil)
+			d, errs := texts.Compile(nil, nil)
 			set, err = d.Set(), errors.Join(errs...)
 		}
 	}
 	if err != nil {
-		fmt.Fprintf(h, "%q", texts)
+		fmt.Fprintf(h, "%q", texts.All)
 	} else {
 		writeRules(h, set.Rules)
 	}
@@ -312,9 +311,11 @@ func (c *Config) Agree(p Policy) (a MITMAgreed, ok bool) {
 	if p.From != nil { // the router carried out those in its text
 		a.Lines = p.MITM
 	} else if texts, err := c.HissTexts(p); err == nil {
-		a.Lines, a.Texts, a.Unused = p.MITM, texts, p.AllTraffic && !p.AllTrafficRules
-		if tab := a.texts(); !slices.ContainsFunc(tab, func(t string) bool { return strings.Contains(t, "*") }) {
-			a.Texts = slices.DeleteFunc(texts, func(t string) bool { return !opensIn(t) }) // the others can be long
+		a.Lines, a.Texts, a.Lists, a.Unused = p.MITM, texts.All, texts.Lists, p.AllTraffic && !p.AllTrafficRules
+		if !a.stars() {
+			a.Texts, a.Lists = slices.DeleteFunc(texts.All, func(t string) bool { return !opensIn(t) }), nil // the others can be long
+		} else if !slices.ContainsFunc(a.Lists, func(l []string) bool { return len(l) > 0 }) {
+			a.Lists = nil
 		}
 	}
 	return a, true
@@ -333,12 +334,17 @@ func (a *MITMAgreed) texts() (out []string) {
 	return out
 }
 
+// stars: some are for what the policy's other rules name, so these count too.
+func (a *MITMAgreed) stars() bool {
+	return slices.ContainsFunc(a.texts(), func(t string) bool { return strings.Contains(t, "*") })
+}
+
 // set are the rules for connections that were agreed to along with them.
 func (a *MITMAgreed) set() (*hiss.Set, error) {
 	if a.Unused {
 		return &hiss.Set{}, nil
 	}
-	d, errs := ruleset.CompileHissAll(a.Texts, nil)
+	d, errs := HissTexts{a.Texts, a.Lists}.Compile(nil, nil)
 	return d.Set(), errors.Join(errs...)
 }
 

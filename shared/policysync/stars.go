@@ -17,9 +17,13 @@ import (
 // starsFormat is that of a document with such rules.
 const starsFormat = Format + 1
 
-// oneTextFormat is that of a document with rules in version 2.1 or later: an app from
-// before reads neither them nor where their MITM rules are. It is the newest.
+// oneTextFormat is that of a document with rules in version 2.1: an app from before reads
+// neither them nor where their MITM rules are.
 const oneTextFormat = Format + 2
+
+// namedListsFormat is that of a document with rules in version 2.2 or later, which name
+// their rule lists and the apps that they are for. It is the newest.
+const namedListsFormat = Format + 3
 
 // starred calls f with the lines of each policy and MITM list that has some.
 func (d *Doc) starred(f func(k kind, thing Fields, key string, lines []string)) {
@@ -35,18 +39,22 @@ func (d *Doc) starred(f func(k kind, thing Fields, key string, lines []string)) 
 // settle gives the document the format that it needs.
 func (d *Doc) settle() {
 	d.Format = Format
-	if d.newer() {
+	switch {
+	case d.newer(config.IsNewer22):
+		d.Format = namedListsFormat
+		return
+	case d.newer(config.IsNewer):
 		d.Format = oneTextFormat
 		return
 	}
 	d.starred(func(kind, Fields, string, []string) { d.Format = starsFormat })
 }
 
-// newer: a policy or rule list is in version 2.1 or later.
-func (d *Doc) newer() bool {
+// newer: the rules of a policy or of a rule list are in such a version.
+func (d *Doc) newer(is func(text string) bool) bool {
 	return slices.ContainsFunc(slices.Concat(*d.list(policies), *d.list(lists)), func(x Fields) bool {
 		return slices.ContainsFunc([]string{"domains", "mitm"}, func(key string) bool {
-			return config.IsNewer(strings.Join(x.texts(key), "\n"))
+			return is(strings.Join(x.texts(key), "\n"))
 		})
 	})
 }

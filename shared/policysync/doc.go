@@ -20,12 +20,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-hiss/match"
 )
 
 // Format is raised when an older app would misread the document; such an app
 // leaves it alone. This package reads no document from before exits: 9 is
-// where they came. A document that needs it has starsFormat or oneTextFormat.
+// where they came. A document that needs it has starsFormat or one of a later version of the rules.
 const Format = 9
 
 // mostCounted is the highest count: one more begins a new document.
@@ -157,7 +158,7 @@ func Read(data []byte) (*Doc, error) {
 	if json.Unmarshal(parts["format"], &format) != nil {
 		return nil, ErrUnreadable
 	}
-	if format > oneTextFormat {
+	if format > namedListsFormat {
 		return nil, ErrNewer
 	}
 	if format < Format {
@@ -473,6 +474,11 @@ func (d *Doc) rename(k kind, old, name string) bool {
 				}
 			}
 			p.put(k.field(), list(names))
+			if k == lists {
+				if rules := p.texts("domains"); len(rules) > 0 {
+					p.put("domains", list(config.RenameInRules(rules, map[string]string{old: name})))
+				}
+			}
 		}
 	}
 	if k == folders {

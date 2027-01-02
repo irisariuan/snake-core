@@ -171,7 +171,7 @@ func (k Keys) OpenDoc(data []byte) (*Doc, string, error) {
 	switch err := json.Unmarshal(data, &o); {
 	case err != nil:
 		return nil, "", ErrUnreadable
-	case o.Format > oneTextFormat:
+	case o.Format > namedListsFormat:
 		return nil, "", ErrNewer
 	case o.Sealed == nil:
 		return nil, "", ErrInTheOpen
@@ -199,7 +199,7 @@ func (k Keys) SealDoc(d *Doc, key string) ([]byte, error) {
 			key = d.Vault.Key
 		}
 	}
-	if d.Format < Format || d.Format > oneTextFormat {
+	if d.Format < Format || d.Format > namedListsFormat {
 		return nil, ErrUnreadable
 	}
 	data, err := json.Marshal(d)

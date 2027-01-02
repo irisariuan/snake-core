@@ -14,7 +14,6 @@ import (
 	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/interception"
 	"github.com/irisariuan/snake-hiss/match"
-	"github.com/irisariuan/snake-hiss/ruleset"
 	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
@@ -80,15 +79,15 @@ func (p *Policy) inHiss() bool { return IsHiss(p.Domains) || IsHiss(p.MITM) }
 
 // hissSet are the rules for connections that a policy goes by, with those of its
 // lists: none while it takes all traffic without them (Rules).
-func (c *Config) hissSet(p Policy) (*hiss.Set, []string, error) {
+func (c *Config) hissSet(p Policy) (*hiss.Set, HissTexts, error) {
 	if p.AllTraffic && !p.AllTrafficRules {
 		p.Domains, p.Lists = []string{hissHead}, nil
 	}
 	texts, err := c.HissTexts(p)
 	if err != nil {
-		return nil, nil, err
+		return nil, texts, err
 	}
-	d, errs := ruleset.CompileHissAll(texts, nil)
+	d, errs := texts.Compile(nil, nil)
 	return d.Set(), texts, errors.Join(errs...)
 }
 
@@ -178,7 +177,7 @@ func redirectsIn(lines []string) (out []string) {
 	if !strings.Contains(text, "redirect") {
 		return nil
 	}
-	d, errs := ruleset.CompileHiss(text, nil)
+	d, errs := CompileText(text, nil)
 	if len(errs) > 0 { // it is not used
 		return []string{hissHead + " redirect"}
 	}
@@ -238,7 +237,7 @@ func (c *Config) hissNeeds(p Policy) ([]NeedSite, error) {
 		if all, _ := to.Leads(); !slices.ContainsFunc(all, func(l string) bool { _, err := netip.ParseAddr(l); return err != nil }) {
 			continue // the server there is asked for the old name
 		}
-		src := texts[r.Part]
+		src := texts.All[r.Part]
 		rule := strings.Join(strings.Fields(src[r.Pos:min(r.End, len(src))]), " ")
 		(&hiss.Set{Rules: []*hiss.Rule{{Target: r.Target}}}).Walk(func(n *hiss.Node) {
 			if n.Op != hiss.OpSite || len(out) >= needsMax {

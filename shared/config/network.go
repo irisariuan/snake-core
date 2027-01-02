@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/irisariuan/snake-hiss/interception"
-	"github.com/irisariuan/snake-hiss/ruleset"
 	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
@@ -203,7 +202,7 @@ func (c *Config) checkDevices() error {
 	}
 	inSites := func(lines []string) (rules []AppRule, err error) {
 		if IsHiss(lines) {
-			d, _ := ruleset.CompileHiss(strings.Join(lines, "\n"), nil)
+			d, _ := CompileText(hissText(lines), nil)
 			for _, all := range HissApps(d.Set()) {
 				rules = append(rules, all...)
 			}

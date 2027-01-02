@@ -26,7 +26,7 @@ func compileHiss(c *config.Config, p config.Policy, asn ASNPrefixes) (d *ruleset
 	texts, err := c.HissTexts(p)
 	if err == nil {
 		var errs []error
-		if d, errs = ruleset.CompileHissWith(texts, asn, ask.Names(c.Extensions)); len(errs) == 0 {
+		if d, errs = texts.Compile(asn, ask.Names(c.Extensions)); len(errs) == 0 {
 			return d, ""
 		}
 		err = errs[0]
@@ -80,20 +80,21 @@ func RefuseClashes(c, was *config.Config) error {
 			continue
 		}
 		texts, err := c.HissTexts(p)
-		if err != nil || len(texts) == 1 {
+		if err != nil || len(texts.All) == 1 {
 			continue // Validate tells
 		}
-		d, errs := ruleset.CompileHissWith(texts, nil, ask.Names(c.Extensions))
+		d, errs := texts.Compile(nil, ask.Names(c.Extensions))
 		if len(errs) > 0 {
 			continue
 		}
+		from := texts.All
 		rule := func(r *hiss.Rule) string {
-			return strings.Join(strings.Fields(texts[r.Part][r.Pos:min(r.End, len(texts[r.Part]))]), " ")
+			return strings.Join(strings.Fields(from[r.Part][r.Pos:min(r.End, len(from[r.Part]))]), " ")
 		}
 		list, much := d.Set().Clashes()
 		if tab := c.TabTexts(p); len(list) == 0 && much == nil && len(tab) > 1 {
 			if d, errs := interception.CompileWith(tab, nil, ask.Names(c.Extensions)); len(errs) == 0 {
-				texts = tab
+				from = tab
 				list, much = d.Set().Clashes()
 			}
 		}

@@ -583,7 +583,7 @@ func TestDeviceSyncLink(t *testing.T) {
 	if v := ask("POST", "/v1/sync/link/join", map[string]any{"doc": doc}); !v.Joined || !strings.Contains(string(v.Doc), `"history"`) || !v.HasKey {
 		t.Errorf("%+v", v)
 	}
-	if v := ask("POST", "/v1/sync/link/join", map[string]any{"doc": json.RawMessage(`{"format":12}`)}); v.Joined || v.Needs != homesync.NeedsUpdate {
+	if v := ask("POST", "/v1/sync/link/join", map[string]any{"doc": json.RawMessage(`{"format":13}`)}); v.Joined || v.Needs != homesync.NeedsUpdate {
 		t.Errorf("%+v", v)
 	}
 	ask("POST", "/v1/sync/link/arrived", map[string]any{"version": "none"})

@@ -148,6 +148,9 @@ type Options struct {
 	// Networks are the names of the saved routers, for network("...") in version
 	// 2. nil: not known.
 	Networks []string
+	// Lists are the names of the rule lists, for use list "..." from version 2.2 on. nil:
+	// not known.
+	Lists []string
 	// NoApps: this device cannot tell which app connects.
 	NoApps bool
 }

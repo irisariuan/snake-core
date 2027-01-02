@@ -26,6 +26,8 @@ type MITMAgreed struct {
 	// rules in version 2.1, and Mark is its Config.TabMark.
 	Texts []string `json:"texts,omitempty"`
 	Mark  string   `json:"mark,omitempty"`
+	// Lists are the names of the rule lists that each of Texts is from (HissTexts).
+	Lists [][]string `json:"lists,omitempty"`
 	// Unused: the policy took all traffic without its rules, so "*" had no sites.
 	Unused bool `json:"unused,omitempty"`
 }
@@ -46,10 +48,12 @@ func (p *Policy) agreed() *MITMAgreed {
 	if err != nil {
 		return nil
 	}
-	now := &MITMAgreed{lines, rules, a.Auto, slices.Clone(a.Redirects), slices.Clone(a.Texts), a.Mark, a.Unused}
+	now := &MITMAgreed{lines, rules, a.Auto, slices.Clone(a.Redirects), slices.Clone(a.Texts), a.Mark, slices.Clone(a.Lists), a.Unused}
 	if len(a.Texts) > 0 {
-		if _, err := a.set(); err != nil {
-			return nil
+		if a.stars() {
+			if _, err := a.set(); err != nil {
+				return nil
+			}
 		}
 		if _, errs := interception.CompileAll(a.texts(), nil); len(errs) > 0 {
 			return nil

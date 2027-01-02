@@ -283,12 +283,7 @@ func roomForLists(c *config.Config, names set) {
 			if p.From == nil || p.From.Router != l.From.Router {
 				continue
 			}
-			p.Lists = slices.Clone(p.Lists)
-			for k, n := range p.Lists {
-				if n == old {
-					p.Lists[k] = l.Name
-				}
-			}
+			p.RenameLists(map[string]string{old: l.Name})
 		}
 	}
 }
