@@ -1006,9 +1006,11 @@ side with version 1, is in
 Rules are in version 2 if their first line is `@rules 2`. All others are in version
 1, which stays as it is.
 
-- **Not in all apps yet.** An app that does not know version 2 colours and checks
-  all rules as version 1. The router does not know version 2 at all. An older Snake
-  does not load settings with such rules.
+- The newest form of version 2 begins with `@rules 2.1`. The apps offer that one, and rules
+  in version 2 stay as they are until you change them.
+- **Update Snake everywhere first.** An app that does not know version 2 colours and
+  checks all rules as version 1. An older Snake does not load settings with rules of a
+  version that it does not know, and one that knows `@rules 2` may not know `@rules 2.1`.
 - A newer Snake can find a mistake in a rule that an older one took. The settings
   are still used and can be changed. Until you correct the rule, its policy blocks all
   that it is for, or its MITM tab opens no site, and Snake says so.
