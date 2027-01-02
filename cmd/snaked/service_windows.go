@@ -5,7 +5,6 @@ package main
 import (
 	"errors"
 	"log"
-	"os"
 	"path/filepath"
 
 	"golang.org/x/sys/windows"
