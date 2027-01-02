@@ -46,7 +46,7 @@ func sameContent(a, b []config.ContentRule) bool {
 // traffic too).
 func opensMore(c *config.Config, p config.Policy, was *config.Config, old config.Policy) bool {
 	if c.TabMark(p) != "" {
-		return !c.SameTab(p, was, old) || !sameContent(p.Content, old.Content)
+		return !c.SameTab(p, was, old) || !sameContent(p.Content, old.Content) || len(p.Content) > 0 && !sameTraffic(c, p, was, old)
 	}
 	all := withListLines(c, p)
 	if !slices.Equal(all.MITM, withListLines(was, old).MITM) || !sameContent(p.Content, old.Content) {

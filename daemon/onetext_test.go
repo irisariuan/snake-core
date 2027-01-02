@@ -111,6 +111,122 @@ func TestYesInOneText(t *testing.T) {
 	}
 }
 
+// An app that has the MITM rules of a list wait only says so: the policy's own go on, and
+// where nothing is new nothing waits.
+func TestListWaitsForYes(t *testing.T) {
+	block := func(site string) string { return strings.ReplaceAll(mitmBlock, "bank", site) }
+	was := config.Default()
+	was.RuleLists = []config.RuleList{{Name: "l", Domains: inLines("@rules 2.1\nads.example" + block("list"))}}
+	was.Policies = []config.Policy{{ID: 1, UID: "u", Name: "p", Action: config.ActionDirect, Domains: inLines("@rules 2.1\na.example" + block("own"))}}
+	save := func(was *config.Config, more string, change func(c *config.Config)) *config.Config {
+		now, _ := copyConfig(was)
+		change(now)
+		now.Policies[0].MITMHeld = true
+		holdMITM([]byte(`{"policies":[{"mitm_held":true`+more+`}]}`), was, now)
+		if err := now.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		return now
+	}
+	chosen := save(was, "", func(c *config.Config) { c.Policies[0].Lists = []string{"l"} })
+	if a := chosen.Policies[0].MITMAgreed; len(a.Texts) != 1 {
+		t.Errorf("it goes on with %q", a.Texts)
+	}
+	if use, held := inUse(t, chosen, "p"); !held || !strings.Contains(use, "own.") || strings.Contains(use, "list.") {
+		t.Errorf("list chosen: in use %q, waits %v", use, held)
+	}
+	back := save(chosen, "", func(c *config.Config) { c.Policies[0].Lists = nil })
+	if use, held := inUse(t, back, "p"); held || !strings.Contains(use, "own.") {
+		t.Errorf("list taken out again: in use %q, waits %v", use, held)
+	}
+	still := save(chosen, "", func(c *config.Config) { c.Policies[0].Name = "q" })
+	if use, held := inUse(t, still, "q"); !held || !strings.Contains(use, "own.") {
+		t.Errorf("still waits: in use %q, waits %v", use, held)
+	}
+	none := save(was, `,"mitm_agreed":null`, func(c *config.Config) { c.Policies[0].Lists = []string{"l"} })
+	if use, held := inUse(t, none, "p"); !held || use != "" {
+		t.Errorf("told to use nothing: in use %q, waits %v", use, held)
+	}
+	// With a yes, and then other rules in the list.
+	yes, _ := copyConfig(chosen)
+	yes.Policies[0].MITMHeld = false
+	if err := yes.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	same := save(yes, "", func(c *config.Config) {
+		c.RuleLists[0].Domains = inLines("@rules 2.1\nads.example\nmore.example" + block("list"))
+	})
+	if use, held := inUse(t, same, "p"); held || !strings.Contains(use, "list.") {
+		t.Errorf("only policy rules changed: in use %q, waits %v", use, held)
+	}
+	other := save(yes, "", func(c *config.Config) { c.RuleLists[0].Domains = inLines("@rules 2.1\nads.example" + block("new")) })
+	if use, held := inUse(t, other, "p"); !held || !strings.Contains(use, "list.") || strings.Contains(use, "new.") {
+		t.Errorf("list changed: in use %q, waits %v", use, held)
+	}
+	// Nor do they go on for connections that the policy did not take before.
+	app := save(was, "", func(c *config.Config) { c.Policies[0].Apps = []string{"name:curl"} })
+	app.Policies[0].MITMHeld = false
+	nothing := save(app, "", func(c *config.Config) {
+		c.Policies[0].Apps, c.Policies[0].Domains = nil, inLines("@rules 2.1"+block("own"))
+	})
+	if use, held := inUse(t, nothing, "p"); !held || use != "" {
+		t.Errorf("takes nothing now: in use %q, waits %v", use, held)
+	}
+	// The same where it waited already, also for an app that sends back what goes on.
+	for _, sends := range []bool{false, true} {
+		then := save
+		if sends {
+			then = func(was *config.Config, _ string, change func(c *config.Config)) *config.Config {
+				agreed, _ := json.Marshal(was.Policies[0].MITMAgreed)
+				return save(was, `,"mitm_agreed":`+string(agreed), change)
+			}
+		}
+		waits := save(app, "", func(c *config.Config) { c.Policies[0].Lists = []string{"l"} })
+		if use, held := inUse(t, waits, "p"); !held || !strings.Contains(use, "own.") {
+			t.Fatalf("for curl: in use %q, waits %v", use, held)
+		}
+		nothing := then(waits, "", func(c *config.Config) {
+			c.Policies[0].Apps, c.Policies[0].Lists, c.Policies[0].Domains = nil, nil, inLines("@rules 2.1"+block("own"))
+		})
+		if use, held := inUse(t, nothing, "p"); !held || use != "" {
+			t.Errorf("%v: takes nothing later: in use %q, waits %v", sends, use, held)
+		}
+		wide, _ := copyConfig(app)
+		wide.Policies[0].Domains = inLines("@rules 2.1\na.example" + block("**"))
+		wide.Policies[0].Content = []config.ContentRule{{Direction: "download", Where: "body", Pattern: "x"}}
+		wide = save(wide, "", func(c *config.Config) {
+			c.Policies[0].Domains = append(c.Policies[0].Domains, inLines(block("new"))...)
+		})
+		if _, held := inUse(t, wide, "p"); !held || wide.Policies[0].MITMAgreed == nil {
+			t.Fatal("does not go on for curl")
+		}
+		all := then(wide, "", func(c *config.Config) { c.Policies[0].AllTraffic = true })
+		if use, held := inUse(t, all, "p"); !held || use != "" || all.Policies[0].MITMAgreed != nil {
+			t.Errorf("%v: for all traffic: in use %q, waits %v", sends, use, held)
+		}
+		gone := then(wide, "", func(c *config.Config) {
+			c.Policies[0].AllTraffic, c.Policies[0].Domains = true, inLines("@rules 2.1\na.example")
+		})
+		if use, held := inUse(t, gone, "p"); !held || use != "" || gone.Policies[0].MITMAgreed != nil {
+			t.Errorf("%v: for all traffic, without MITM rules: in use %q, waits %v", sends, use, held)
+		}
+	}
+	// Content rules are for all that the policy takes, so they wait when that is more.
+	content, _ := copyConfig(app)
+	content.Policies[0].Content = []config.ContentRule{{Direction: "download", Where: "body", Pattern: "x"}}
+	more := save(content, "", func(c *config.Config) { c.Policies[0].Apps = nil })
+	if use, held := inUse(t, more, "p"); !held || !strings.Contains(use, "own.") || len(more.Intercepts()[1].Content) > 0 {
+		t.Errorf("content rules for more: in use %q, waits %v", use, held)
+	}
+	// A new redirect would show another site under the old name.
+	led := save(yes, "", func(c *config.Config) {
+		c.Policies[0].Domains = append(c.Policies[0].Domains, "old.example -> redirect(new.example)")
+	})
+	if _, held := inUse(t, led, "p"); !held {
+		t.Error("a new redirect does not wait")
+	}
+}
+
 // Settings that say that a policy is from a router, which is not so.
 func TestForgedOrigin(t *testing.T) {
 	c := config.Default()
