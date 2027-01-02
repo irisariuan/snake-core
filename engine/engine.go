@@ -711,6 +711,7 @@ func (e *Engine) SetPause(p Pause) {
 	e.pause = p
 	e.mu.Unlock()
 	e.held.closeAll()
+	e.open.letGo()
 	now := time.Now()
 	if !p.Active(now) {
 		go e.endLed()
@@ -1556,6 +1557,9 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 	}}
 	if own == nil {
 		o.end = end
+	}
+	if f.Into != "" {
+		o.into = e.intoOf(f, nil, o.lead)
 	}
 	defer e.ledOpen(still, o)()
 	if own == nil && (dst.Port() == 80 || e.intercepts(app, opener, dst)) {

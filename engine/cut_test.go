@@ -243,6 +243,7 @@ func TestCut(t *testing.T) {
 	if !r.wasReset(games) || !r.goesOn(other) {
 		t.Error("not reset, or the other one was")
 	}
+	r.set("bank.example") // as it was: that is no reason to go on
 	if r.goesOn(udp) {
 		t.Error("the datagrams go on where they were")
 	}
@@ -318,4 +319,21 @@ games.example and $work and over(60, on_fail: drop) -> drop`, "\n")}}
 		t.Error("cut")
 	}
 	r.open("tcp", "games.example") // it says no
+}
+
+// What is led into another site ends when that one is blocked.
+func TestDropCutsInto(t *testing.T) {
+	r := newCutRig(t, true)
+	f := decide.Flow{Names: []string{"games.example"}, Dst: netip.MustParseAddr("198.51.100.10"), Network: "tcp", Port: 443, Into: "other.example"}
+	o := &openFlow{f: f, into: r.e.intoOf(f, nil, netip.Addr{}), cut: func(decide.Verdict) {}}
+	for rule, want := range map[string]bool{"drop:bank.example": false, "drop:other.example": true, "drop:games.example": true} {
+		r.set(rule)
+		if _, blocked := r.e.blocksOpen(o); blocked != want {
+			t.Errorf("%s: %v", rule, blocked)
+		}
+	}
+	defer r.e.ledOpen(func() bool { return true }, o)()
+	if n := r.e.Cut(Cut{Policy: 1, Fits: func(names []string, _ netip.Addr) bool { return slices.Contains(names, "other.example") }}); n != 1 {
+		t.Errorf("%d ended", n)
+	}
 }

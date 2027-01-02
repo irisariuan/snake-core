@@ -45,7 +45,8 @@ type openFlow struct {
 	v    decide.Verdict // where the rule led it
 	said *ruleset.Said  // by extensions, when it was opened; mu is for it
 	mu   sync.Mutex
-	lead netip.Addr // where it goes, if that is not f.Dst
+	lead netip.Addr  // where it goes, if that is not f.Dst
+	into decide.Flow // as a connection to f.Into, if that is set
 	at   time.Time
 	// end is for a redirect: rule that leads elsewhere now; nil: who opened it sees to that.
 	end func()
@@ -147,33 +148,36 @@ func (e *Engine) blocksOpen(o *openFlow) (by decide.Verdict, blocked bool) {
 		// turn out to be the same one: SetHome or Turned looks again.
 		return by, false
 	}
-	f := o.f
-	f.Extensions, f.Sessions, f.At = o.said, e.sessions, e.at
-	if f.Extensions == nil {
-		f.Extensions = &ruleset.Said{}
-	}
-	blocks := func(f decide.Flow) bool {
+	blocks := func(f decide.Flow, said *ruleset.Said) bool {
+		if said == nil {
+			said = &ruleset.Said{}
+		}
+		f.Extensions, f.Sessions, f.At = said, e.sessions, e.at
 		f.Extensions.Asks() // what was asked before does not count
 		by = e.planLocked(f, false).v
 		// What an extension would have to say that was not asked is not known:
 		// it stays as it is.
 		return by.Action == config.ActionBlock && by.Cuts && by.Unanswered == "" && f.Extensions.Asks() == nil && e.dec.Asks(f) == ""
 	}
-	if blocks(f) {
+	f := o.f
+	if blocks(f, o.said) {
 		return by, true
 	}
 	if f.As != 0 { // a call, of which only its own policy was asked
 		any := f
 		any.As, any.Unsure = 0, nil
-		if blocks(any) {
+		if blocks(any, o.said) {
 			return by, true
 		}
+	}
+	if f.Into != "" && blocks(o.into, nil) { // what was said is about the other site
+		return by, true
 	}
 	if !o.lead.IsValid() {
 		return by, false
 	}
 	f.Lead = o.lead
-	return by, blocks(f)
+	return by, blocks(f, o.said)
 }
 
 // cutGap is the least time between two looks at all open connections that new
@@ -253,7 +257,7 @@ func (e *Engine) Cut(c Cut) (n int) {
 		switch {
 		case o.cut == nil, !c.Everyone && o.f.App.Device != c.Device:
 		case len(c.By) > 0 && len(o.f.Names) > 0 && o.f.Names[0] == c.By[0] && now.Sub(o.at) < cutTogether:
-		case !dec.Covers(c.Policy, o.f.App), !c.Fits(o.f.Names, o.f.Dst):
+		case !dec.Covers(c.Policy, o.f.App), !c.Fits(o.f.Names, o.f.Dst) && (o.f.Into == "" || !c.Fits(o.into.Names, o.into.Dst)):
 		default:
 			o.cut(decide.Verdict{})
 			n++
@@ -304,10 +308,10 @@ func (l *openFlows) refuses(k quicFlow) (by *decide.Verdict, refused bool) {
 	return &c.by, true
 }
 
-// letGo ends that flows are refused, as other rules count: those that block one
-// say so again.
+// letGo ends that flows are refused that a rule blocked, as other rules count: those
+// that block one say so again. What Cut ended stays so, as nothing else says it.
 func (l *openFlows) letGo() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	clear(l.cut)
+	maps.DeleteFunc(l.cut, func(_ quicFlow, c *cutFlow) bool { return c.by.Action == config.ActionBlock })
 }
