@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -89,8 +91,8 @@ func (c *Config) HasTab(p Policy) bool { return p.HasMITM() || len(c.TabTexts(p)
 
 // TabMark is the same for policies that open the same sites and do the same there, by
 // rules in version 2.1: what the person says yes to. It has the MITM rules with all that
-// names stand for, and if one is for more than sites that it names, what the policy takes
-// too. "": it has none in that version.
+// names stand for and the order of those that have one, and if one is for more than sites
+// that it names, what the policy takes too. "": it has none in that version.
 func (c *Config) TabMark(p Policy) string {
 	if texts := c.TabTexts(p); slices.ContainsFunc(texts, IsNewer) {
 		return c.tabMark(p, texts)
@@ -107,31 +109,114 @@ func (c *Config) SameTab(p Policy, was *Config, old Policy) bool {
 
 func (c *Config) tabMark(p Policy, texts []string) string {
 	h := sha256.New()
+	texts = upgraded(h, texts, hiss.Interception)
 	d, errs := interception.CompileAll(texts, nil)
 	if len(errs) > 0 {
 		fmt.Fprintf(h, "%q", texts)
 		return hex.EncodeToString(h.Sum(nil)[:16])
 	}
 	s := d.Set()
-	wide := len(s.Vars) > 0
+	vars := hasVars(s)
+	wide := vars
+	writeRules(h, s.Rules)
 	for _, r := range s.Rules {
-		fmt.Fprintf(h, "%v %q\n", r.Out, r.Key())
 		wide = wide || !r.Out && reachOf(r.Target) != named || hasStar(r.Target)
 	}
 	fmt.Fprintln(h, c.TakesNothing(p))
 	if wide {
 		fmt.Fprintln(h, c.Traffic(p))
 	}
-	if len(s.Vars) > 0 { // with the values that they begin with
-		for _, t := range texts {
-			for _, n := range hiss.Definitions(t) {
-				if n.Kind == "var" {
-					fmt.Fprintf(h, "%q\n", n.Line)
-				}
+	if vars {
+		writeVars(h, texts, s.Rules)
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+// writeVars writes the values that the variables of these rules begin with.
+func writeVars(h io.Writer, texts []string, rules []*hiss.Rule) {
+	all := keys(rules)
+	for _, t := range texts {
+		for _, n := range hiss.Definitions(t) {
+			if n.Kind == "var" && strings.Contains(all, n.Name) {
+				fmt.Fprintf(h, "%q\n", n.Line)
 			}
 		}
 	}
-	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+// hasVars: the rules may have something to do with a variable. A policy can have some that
+// only its other rules are about.
+func hasVars(s *hiss.Set) bool {
+	if len(s.Vars) == 0 {
+		return false
+	}
+	all := keys(s.Rules)
+	for n := range s.Vars {
+		n, _, _ = strings.Cut(n, "\x00") // a local one has its block behind it
+		if strings.Contains(all, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// keys is where to look for the name of a variable: anywhere in a rule, so that none is
+// missed. With a short name that can be wrong the other way.
+func keys(rules []*hiss.Rule) string {
+	var b strings.Builder
+	for _, r := range rules {
+		b.WriteString(r.Key() + "\n")
+	}
+	return b.String()
+}
+
+// upgraded are the texts with those in version 2 as they are in 2.1: there all lines have
+// an order, and what Upgrade puts in a sequence is where that counts. Where it cannot say
+// the same, the text stays and h is told that its lines have an order.
+func upgraded(h io.Writer, texts []string, place *hiss.Place) []string {
+	texts = slices.Clone(texts)
+	for i, text := range texts {
+		if IsNewer(text) {
+			continue
+		}
+		var up hiss.Upgraded
+		if place == hiss.Interception {
+			up = hiss.Upgrade("", text)
+		} else {
+			up = hiss.Upgrade(text, "")
+		}
+		if slices.ContainsFunc(up.Notes, func(n hiss.UpgradeNote) bool { return n.Lost }) {
+			fmt.Fprintln(h, "in order", i)
+			continue
+		}
+		texts[i] = up.Text
+	}
+	return texts
+}
+
+// writeRules writes what the rules say, and which of them stand in one sequence.
+func writeRules(h io.Writer, rules []*hiss.Rule) {
+	type sequence struct{ part, seq int }
+	lines := map[sequence]map[int]bool{}
+	for _, r := range rules {
+		if at := (sequence{r.Part, r.Seq}); r.Seq > 0 {
+			if lines[at] == nil {
+				lines[at] = map[int]bool{}
+			}
+			lines[at][r.Pos] = true
+		}
+	}
+	number := map[sequence]int{}
+	for _, r := range rules {
+		fmt.Fprintf(h, "%v %q", r.Out, r.Key())
+		if at := (sequence{r.Part, r.Seq}); len(lines[at]) > 1 { // one line alone has no order
+			if number[at] == 0 {
+				number[at] = len(number) + 1
+			}
+			fmt.Fprintf(h, " in %d", number[at])
+		}
+		fmt.Fprintln(h)
+	}
 }
 
 // reach is for which sites a rule is.
@@ -185,17 +270,32 @@ func (c *Config) TakesNothing(p Policy) bool {
 	return p.TakesNothing()
 }
 
+// sets finds lines that give a variable a value.
+var sets = regexp.MustCompile(`\bset\s*\(`)
+
 // Traffic is the same for policies in Hiss that are for the same connections.
 func (c *Config) Traffic(p Policy) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%v %v %q %q\n", p.AllTraffic, p.AllTrafficRules, p.Apps, p.ExcludeApps)
 	set, texts, err := c.hissSet(p)
+	if err == nil && len(set.Vars) > 0 {
+		writeVars(h, texts, set.Rules)
+		// What they are later goes by the order of the lines that set them. Only those
+		// texts are upgraded, as that takes long for a large one.
+		if slices.ContainsFunc(texts, func(t string) bool { return !IsNewer(t) && sets.MatchString(t) }) {
+			for i, t := range texts {
+				if sets.MatchString(t) {
+					texts[i] = upgraded(h, []string{t}, hiss.Connections)[0]
+				}
+			}
+			d, errs := ruleset.CompileHissAll(texts, nil)
+			set, err = d.Set(), errors.Join(errs...)
+		}
+	}
 	if err != nil {
 		fmt.Fprintf(h, "%q", texts)
 	} else {
-		for _, r := range set.Rules {
-			fmt.Fprintf(h, "%v %q\n", r.Out, r.Key())
-		}
+		writeRules(h, set.Rules)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
