@@ -101,6 +101,29 @@ func TestOneTextWaits(t *testing.T) {
 }
 
 // "*" has no sites where the policy's rules are not used, also while others wait.
+// What a policy goes on with while it waits is not for more sites, when one of its lists
+// gets some.
+func TestWaitsAndTakesMore(t *testing.T) {
+	was := &Config{RuleLists: []RuleList{{Name: "l", Domains: []string{"a.example"}}}}
+	p := Policy{Name: "p", Lists: []string{"l"}, Domains: []string{"@rules 2.1", "@place mitm {", "**", "}"}}
+	a, ok := was.Agree(p)
+	if !ok {
+		t.Fatal("no MITM rules in version 2.1")
+	}
+	p.MITMHeld, p.MITMAgreed = true, &a
+	was.Policies = []Policy{p}
+	same := p
+	was.HoldTab(&same, was, p)
+	if same.MITMAgreed == nil {
+		t.Error("nothing changed, and it does not go on")
+	}
+	now := &Config{RuleLists: []RuleList{{Name: "l", Domains: []string{"a.example", "bank.example"}}}}
+	now.HoldTab(&p, was, was.Policies[0])
+	if !p.MITMHeld || p.MITMAgreed != nil || was.Policies[0].MITMAgreed == nil {
+		t.Errorf("goes on for more sites: %+v", p.MITMAgreed)
+	}
+}
+
 func TestOneTextUnusedRules(t *testing.T) {
 	was, old := oneText(t, "@rules 2.1\nbank.example\n@place mitm {\n  *\n  a.example\n}")
 	old.AllTraffic = true

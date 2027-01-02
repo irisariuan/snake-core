@@ -269,7 +269,11 @@ func (c *Config) TabError(p Policy) error {
 // HoldTab has the MITM rules of p wait for the person's yes if they are in version 2.1 and
 // not those that it had as old, in the settings was, which go on meanwhile.
 func (c *Config) HoldTab(p *Policy, was *Config, old Policy) {
-	if p.MITMHeld || c.TabMark(*p) == "" || c.SameTab(*p, was, old) {
+	if p.MITMHeld {
+		c.narrow(p, was, old)
+		return
+	}
+	if c.TabMark(*p) == "" || c.SameTab(*p, was, old) {
 		return
 	}
 	p.MITMHeld, p.MITMAgreed = true, nil
@@ -296,6 +300,9 @@ func (c *Config) HoldAsked(p *Policy, was *Config, old Policy) {
 	}
 	mark := c.TabMark(*p)
 	if mark == "" {
+		if old.MITMHeld {
+			c.narrow(p, was, old)
+		}
 		return
 	}
 	var a *MITMAgreed
@@ -317,6 +324,14 @@ func (c *Config) HoldAsked(p *Policy, was *Config, old Policy) {
 	led := a.redirects()
 	if !slices.ContainsFunc(c.Redirects(*p), func(r string) bool { return !led[r] }) {
 		p.MITMHeld, p.MITMAgreed = false, nil
+	}
+}
+
+// narrow is for a policy that waited already as old, in the settings was: what goes on may
+// open no more than it did then.
+func (c *Config) narrow(p *Policy, was *Config, old Policy) {
+	if a := p.MITMAgreed; a != nil && len(a.Texts) > 0 && !c.sameRules(*p, was, old) && c.Traffic(*p) != was.Traffic(old) {
+		p.MITMAgreed = c.forOthers(*p, *a)
 	}
 }
 

@@ -204,6 +204,12 @@ func TestListWaitsForYes(t *testing.T) {
 		if use, held := inUse(t, all, "p"); !held || use != "" || all.Policies[0].MITMAgreed != nil {
 			t.Errorf("%v: for all traffic: in use %q, waits %v", sends, use, held)
 		}
+		gone := then(wide, "", func(c *config.Config) {
+			c.Policies[0].AllTraffic, c.Policies[0].Domains = true, inLines("@rules 2.1\na.example")
+		})
+		if use, held := inUse(t, gone, "p"); !held || use != "" || gone.Policies[0].MITMAgreed != nil {
+			t.Errorf("%v: for all traffic, without MITM rules: in use %q, waits %v", sends, use, held)
+		}
 	}
 	// Content rules are for all that the policy takes, so they wait when that is more.
 	content, _ := copyConfig(app)
