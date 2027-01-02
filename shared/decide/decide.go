@@ -59,8 +59,8 @@ type Flow struct {
 	// Opening: the connection is about to be opened, so what the rules
 	// decide is remembered. Not set by who only asks.
 	Opening bool
-	// Again: no app begins anything, Snake itself connects or asks once more for a
-	// connection that is open (ruleset.Flow.Again).
+	// Again: no app begins anything, Snake itself connects or asks, for a
+	// connection that is open or for nobody (ruleset.Flow.Again).
 	Again bool
 	// As, when not 0, is the policy that takes the flow though none of its
 	// rules does (config.Leak.WebRTC), if it runs.

@@ -2081,7 +2081,10 @@ func (e *Engine) serveDNSTCP(app config.App, server netip.AddrPort, in net.Conn)
 // or "tcp"); the query goes on the same way, so a long answer that does
 // not fit a datagram still arrives whole over TCP.
 func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, q []byte) []byte {
-	ctx := context.Background()
+	return e.resolveIn(context.Background(), app, server, network, q)
+}
+
+func (e *Engine) resolveIn(ctx context.Context, app config.App, server netip.AddrPort, network string, q []byte) []byte {
 	if typ, ok := standType(q); ok {
 		ctx = context.WithValue(ctx, standing{}, typ)
 	}

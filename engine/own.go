@@ -37,7 +37,7 @@ func (e *Engine) DialOwn(ctx context.Context, server netip.AddrPort, host string
 			return nil, err
 		}
 		dst := netip.AddrPortFrom(ip.Unmap(), port)
-		f := decide.Flow{Names: []string{host}, Dst: dst.Addr(), Network: "tcp", Port: port}
+		f := decide.Flow{Names: []string{host}, Dst: dst.Addr(), Network: "tcp", Port: port, Again: true}
 		r := e.planWait(f)
 		rec := Record{Time: time.Now(), Network: "tcp", Dst: dst.String(), Name: host, Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
 		if r.via == "block" || dst.Addr() == standIn {
@@ -80,7 +80,7 @@ func (e *Engine) ownDNS(server netip.AddrPort) net.Conn {
 		if _, err := io.ReadFull(in, q); err != nil {
 			return
 		}
-		if resp := e.resolve(config.App{}, server, "udp", q); resp != nil {
+		if resp := e.resolveIn(asOwn(context.Background()), config.App{}, server, "udp", q); resp != nil {
 			in.Write(append([]byte{byte(len(resp) >> 8), byte(len(resp))}, resp...))
 		}
 	}()

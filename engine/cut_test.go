@@ -390,6 +390,13 @@ func TestOwnConnectionsCutNothing(t *testing.T) {
 		}
 		defer c.Close()
 	}
+	r.w.dns["shop.example"] = []string{"198.51.100.13"}
+	r.set("@rules 2.2\n** -> cut(**)\non lookup(**) -> cut(**)")
+	if own, err := r.e.DialOwn(t.Context(), netip.MustParseAddrPort("8.8.8.8:53"), "shop.example", 8443); err != nil {
+		t.Fatal(err)
+	} else {
+		defer own.Close()
+	}
 	c, _, err := r.e.dialAs(t.Context(), config.App{}, []string{"bank.example"}, false, dst)
 	if err != nil {
 		t.Fatal(err)
