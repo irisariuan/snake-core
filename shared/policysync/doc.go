@@ -25,7 +25,7 @@ import (
 
 // Format is raised when an older app would misread the document; such an app
 // leaves it alone. This package reads no document from before exits: 9 is
-// where they came. A document that needs it has starsFormat.
+// where they came. A document that needs it has starsFormat or oneTextFormat.
 const Format = 9
 
 // mostCounted is the highest count: one more begins a new document.
@@ -157,7 +157,7 @@ func Read(data []byte) (*Doc, error) {
 	if json.Unmarshal(parts["format"], &format) != nil {
 		return nil, ErrUnreadable
 	}
-	if format > starsFormat {
+	if format > oneTextFormat {
 		return nil, ErrNewer
 	}
 	if format < Format {

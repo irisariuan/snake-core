@@ -44,7 +44,7 @@ func TestOpenDoc(t *testing.T) {
 		want error
 	}{
 		{string(plain), ErrInTheOpen},
-		{strings.Replace(madeElsewhere, `"format":9`, `"format":11`, 1), ErrNewer},
+		{strings.Replace(madeElsewhere, `"format":9`, `"format":12`, 1), ErrNewer},
 		{`{"format":9,"sealed":{"key":"` + k.ID + `","data":"AAAA"}}`, ErrUnreadable},
 		{`[]`, ErrUnreadable},
 		{``, ErrUnreadable},

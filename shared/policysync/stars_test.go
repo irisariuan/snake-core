@@ -48,3 +48,26 @@ func TestStarsInState(t *testing.T) {
 		t.Error("what was given is changed")
 	}
 }
+
+// A document with rules in version 2.1 is not for an app from before.
+func TestOneTextFormat(t *testing.T) {
+	for first, format := range map[string]int{"a.example": Format, "@rules 2": Format, "@rules 2.1": oneTextFormat, "@rules 3": oneTextFormat} {
+		for _, d := range []*Doc{
+			{Policies: []Fields{{"uid": "u", "domains": []any{"", first, "b.example"}}}},
+			{Lists: []Fields{{"name": "L", "domains": []any{first}}}},
+		} {
+			if d.settle(); d.Format != format {
+				t.Errorf("%q: format %d", first, d.Format)
+			}
+		}
+	}
+	keys := Keys{NewKey()}
+	d, _ := Read([]byte(`{"format":11,"id":"d","count":1,"policies":[],"profiles":[],"folders":[],"lists":[{"name":"L","domains":["@rules 2.1"]}],"exits":[],"global":{},"tunnels":{},"routers":{}}`))
+	sealed, err := keys.SealDoc(d, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := keys.OpenDoc(sealed); err != nil || got.Format != oneTextFormat {
+		t.Error(got, err)
+	}
+}

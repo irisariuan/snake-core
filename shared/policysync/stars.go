@@ -3,7 +3,9 @@ package policysync
 import (
 	"maps"
 	"slices"
+	"strings"
 
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
@@ -14,6 +16,10 @@ import (
 
 // starsFormat is that of a document with such rules.
 const starsFormat = Format + 1
+
+// oneTextFormat is that of a document with rules in version 2.1 or later: an app from
+// before reads neither them nor where their MITM rules are. It is the newest.
+const oneTextFormat = Format + 2
 
 // starred calls f with the lines of each policy and MITM list that has some.
 func (d *Doc) starred(f func(k kind, thing Fields, key string, lines []string)) {
@@ -29,7 +35,22 @@ func (d *Doc) starred(f func(k kind, thing Fields, key string, lines []string)) 
 // settle gives the document the format that it needs.
 func (d *Doc) settle() {
 	d.Format = Format
+	if d.newer() {
+		d.Format = oneTextFormat
+		return
+	}
 	d.starred(func(kind, Fields, string, []string) { d.Format = starsFormat })
+}
+
+// newer: a policy or rule list is in version 2.1 or later.
+func (d *Doc) newer() bool {
+	return slices.ContainsFunc(slices.Concat(*d.list(policies), *d.list(lists)), func(x Fields) bool {
+		return slices.ContainsFunc([]string{"domains", "mitm"}, func(key string) bool {
+			text := x.texts(key)
+			i := slices.IndexFunc(text, func(l string) bool { return strings.TrimSpace(l) != "" })
+			return i >= 0 && config.IsNewer(text[i])
+		})
+	})
 }
 
 func upgradeStars(x Fields, key string, lines []string) {
